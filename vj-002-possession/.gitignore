@@ -1,0 +1,9 @@
+.pio/
+__pycache__/
+
+# Local simulation outputs
+frames.raw
+chase_host
+chase_host.exe
+stills.png
+preview/*.gif

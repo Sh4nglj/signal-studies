@@ -1,0 +1,4 @@
+assets/*.bin binary
+assets/*.npz binary
+preview/*.mp4 binary
+preview/*.webp binary

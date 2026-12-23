@@ -4,7 +4,7 @@
    and sound.js puts every change on the beat; a fist takes the music under, opening it brings it back. With
    Quantize off the hand is wired straight to the sound, and a fist is quiet. */
 function boot() {
-  const TAU = Math.PI * 2, $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)], clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t, store = { get(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { v === null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, v); } catch (e) { } } };
+  const TAU = Math.PI * 2, $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)], clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, canvas = $('#view'), hands = Hands.make(), gel = Gel.make(21), ride = Ride.make();
   let E = null; try { E = Stage.start(canvas); } catch (e) { console.error(e); } if (!E) { $('#stage').classList.add('dead'); return; }
 
@@ -58,9 +58,18 @@ function boot() {
 
   /* ---- sound ---- */
   let ctx = null, S = null, muted = false, lag = .016, form = true; const lanes = { kick: 1, hum: 1, tick: 1, chord: 1 }, ext = { from: '', an: null, bins: null, max: [.05, .05, .05], prev: 0, avg: 0, hit: 0, beat: .47, hi: 0, player: null, node: null, stream: null };
+  /* On an iPhone, Web Audio obeys the silent switch and a camera prompt can interrupt it. Asking for a playback session
+     gets past the switch; before iOS 17 a silent media element does the same. Anything that wakes the page wakes the sound. */
+  const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1; let hush = null;
+  function session(type) {
+    if (navigator.audioSession) { try { navigator.audioSession.type = type; } catch (e) { } return; } if (!ios || hush) return;
+    const n = 4000, b = new Uint8Array(44 + n), v = new DataView(b.buffer), w = (o, t) => { for (let i = 0; i < t.length; i++) b[o + i] = t.charCodeAt(i); }; w(0, 'RIFF'); v.setUint32(4, 36 + n, true); w(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 8000, true); v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, 'data'); v.setUint32(40, n, true); b.fill(128, 44);
+    hush = new Audio(URL.createObjectURL(new Blob([b], { type: 'audio/wav' }))); hush.loop = true; hush.setAttribute('playsinline', ''); hush.play().catch(() => { hush = null; });
+  }
+  const awake = () => { if (ctx && live && !document.hidden && ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => { }); };
   function sound() {
-    if (ctx) return ctx.resume(); ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); S = Sound.make(ctx, { volume: 0 }); S.auto = true; S.mode = S.want = LOOK[now.look].sound; S.start(ctx.currentTime + .25); control(); S.volume(.9);
-    setInterval(() => { if (!run || ext.from) return; S.late(); S.run(ctx.currentTime + (document.hidden ? 1.3 : .12 + Math.min(.25, lag * 1.6))); }, 25); return ctx.resume();
+    session('playback'); if (ctx) return ctx.resume(); ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); S = Sound.make(ctx, { volume: 0 }); S.auto = true; S.mode = S.want = LOOK[now.look].sound; S.start(ctx.currentTime + .25); control(); S.volume(.9);
+    setInterval(() => { if (!run || ext.from) return; S.late(); S.run(ctx.currentTime + (document.hidden ? 1.3 : .12 + Math.min(.25, lag * 1.6))); }, 25); ctx.onstatechange = awake; return ctx.resume();
   }
   function control() {
     if (!S) return; const off = ext.from ? 0 : 1; for (const n in lanes) S.lanes[n] = lanes[n] * off; S.free = !!ext.from; S.quant = quant;
@@ -84,22 +93,23 @@ function boot() {
     if (flux > .10 + ext.avg * 2.6 && e[0] > .45 && T - ext.hit > .16) { const g = T - ext.hit; if (g > .33 && g < .75) ext.beat = mix(ext.beat, g, .35); ext.hit = T; kick(e[0]); } if (up > .22) tick(Math.random() * 19 | 0, clamp(e[2], .3, 1));
   }
   function outside(from) { if (!ext.an) { ext.an = ctx.createAnalyser(); ext.an.fftSize = 2048; ext.an.smoothingTimeConstant = .25; ext.bins = new Uint8Array(ext.an.frequencyBinCount); } ext.from = from; ext.max = [.05, .05, .05]; S.events.length = 0; mark(); }
-  function inside() { if (ext.player) ext.player.pause(); if (ext.stream) { ext.stream.getTracks().forEach(t => t.stop()); ext.node.disconnect(); ext.stream = null; } ext.from = ''; if (S) S.start(ctx.currentTime + .1); mark(); }
+  function inside() { if (ext.player) ext.player.pause(); if (ext.stream) { ext.stream.getTracks().forEach(t => t.stop()); ext.node.disconnect(); ext.stream = null; session('playback'); } ext.from = ''; if (S) S.start(ctx.currentTime + .1); mark(); }
   function load(file) {
     if (!file || !/^audio|^video/.test(file.type) && !/\.(mp3|wav|flac|m4a|aac|ogg)$/i.test(file.name)) { say('That is not an audio file'); return; } begin(); if (ext.stream) inside();
     if (!ext.player) { ext.player = new Audio(); ext.player.loop = true; outside('file'); const n = ctx.createMediaElementSource(ext.player); n.connect(ext.an); n.connect(S.input); } if (ext.player.src) URL.revokeObjectURL(ext.player.src); ext.player.src = URL.createObjectURL(file); ext.player.play().then(() => { outside('file'); say(file.name); }, () => { inside(); say('This file could not be played'); });
   }
   async function line() {
     if (ext.from === 'line') { inside(); return; }
-    try { const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); begin(); inside(); outside('line'); ext.stream = s; ext.node = ctx.createMediaStreamSource(s); ext.node.connect(ext.an); say('Listening'); } catch (e) { say(e && e.name === 'NotFoundError' ? 'No microphone or interface found' : 'No audio input available here'); }
+    session('play-and-record');
+    try { const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); begin(); inside(); session('play-and-record'); outside('line'); ext.stream = s; ext.node = ctx.createMediaStreamSource(s); ext.node.connect(ext.an); say('Listening'); } catch (e) { say(e && e.name === 'NotFoundError' ? 'No microphone or interface found' : 'No audio input available here'); session('playback'); }
   }
 
   /* ---- camera ---- */
   async function camera() {
     if (hands.state === 'on') { hands.stop(); mark(); return true; } if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say('No camera available here'); return false; }
-    say('Waking the camera', 9000); store.set('medusa.cam', '1'); mark(true);
-    try { await hands.start(); say('Camera on'); mark(); return true; }
-    catch (e) { setTimeout(() => store.set('medusa.cam', null), 4000); console.warn('camera', e && e.name, e && e.message); say(e && e.name === 'NotFoundError' ? 'No camera found' : e && e.name === 'NotAllowedError' ? 'No camera access here' : 'Hand tracking did not start', 5200); mark(); return false; }
+    say('Waking the camera', 9000); mark(true);
+    try { await hands.start(); awake(); say('Camera on'); mark(); return true; }
+    catch (e) { console.warn('camera', e && e.name, e && e.message); say(e && e.name === 'NotFoundError' ? 'No camera found' : e && e.name === 'NotAllowedError' ? 'No camera access here' : 'Hand tracking did not start', 5200); mark(); return false; }
   }
 
   /* ---- values: hands when there are any, sliders otherwise ---- */
@@ -124,7 +134,7 @@ function boot() {
   const lesson = Lesson.make($('#stage'), { calm, next: i => { if (i < 5) squeeze(.8, undefined, true); }, end: () => { $('#stage').classList.remove('learn'); mark(); wake(); } });
   const watched = dt => ({ dt, beat: S && run && !ext.from && ctx.state === 'running' ? S.beat(heard()) : T * 2.14, rate: S ? 1 / (4 * S.sixteenth) : 2.14, hands: hands.state === 'on' ? hands.list.filter(h => h.age > .25) : [], shut: ride.shut, armed: ride.armed, turns: ride.turns, deep, aspect: hands.aspect, colour: now.neg ? '#0b0b0b' : '#ededed' });
   function teach(dt) { if (hands.state !== 'on') { lesson.stop(); return; } lesson.step(watched(dt)); }
-  async function learn() { store.set('medusa.learn', '1'); begin(); if (hands.state !== 'on' && !await camera()) { store.set('medusa.learn', null); return; } setTimeout(() => store.set('medusa.learn', null), 4000); if (!run) { run = true; control(); if (S && !ext.from) S.start(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
+  async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; if (!run) { run = true; control(); if (S && !ext.from) S.start(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
 
   /* ---- one frame ---- */
   function frame(dt) {
@@ -190,7 +200,7 @@ function boot() {
   const press = on => { if (quant && live) pressed = on; else pressed = false; sinkEl.classList.toggle('down', pressed); }, wire = () => { quant = !quant; press(false); if (S) { S.calm(); S.mode = S.want; } ride.shut = false; say(quant ? 'Quantize on' : 'Quantize off'); mark(); };
   sinkEl.addEventListener('pointerdown', e => { sinkEl.setPointerCapture(e.pointerId); press(true); }); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) sinkEl.addEventListener(n, () => press(false)); sinkEl.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) press(true); }); sinkEl.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') press(false); }); sinkEl.addEventListener('contextmenu', e => e.preventDefault()); $('#quant').addEventListener('click', wire);
   const watch = () => { mon.hidden = !mon.hidden; out.hidden = $('#beat').hidden = mon.hidden; mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
-  $('#auto').addEventListener('click', () => { auto = !auto; slotT = 0; mark(); }); $('#cam').addEventListener('click', () => { if (hands.state === 'on') store.set('medusa.cam', null); camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
+  $('#auto').addEventListener('click', () => { auto = !auto; slotT = 0; mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
   $$('input[data-knob]').forEach(r => { const set = () => { knob[r.dataset.knob] = +r.value / 100; }; r.addEventListener('input', set); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(); }); set(); });
   // mouse: click for a contraction from that side, drag to tilt the body
   let drag = null; canvas.addEventListener('pointermove', e => { wake(); if (drag) { const x = e.clientX - drag.x, y = e.clientY - drag.y; if (Math.hypot(x, y) > 7) drag.far = true; if (drag.far) tiltTo = [clamp(drag.a + y / 260, -1.1, 1.1), clamp(drag.b + x / 260, -1.1, 1.1)]; } }); canvas.addEventListener('pointerdown', e => { if (!live) return; drag = { x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false }; canvas.setPointerCapture(e.pointerId); wake(); });
@@ -202,10 +212,11 @@ function boot() {
     else if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); run = !run; control(); if (run && S && !ext.from) S.start(ctx.currentTime + .05); if (ext.player && ext.from === 'file') run ? ext.player.play() : ext.player.pause(); say(run ? 'Running' : 'Paused'); }
   }); addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'g') held = false; if (k === 'd') press(false); }); addEventListener('blur', () => { held = false; press(false); }); panelEl.addEventListener('pointermove', wake); panelEl.addEventListener('focusin', wake);
 
+  document.addEventListener('visibilitychange', awake); addEventListener('pageshow', awake); for (const n of ['pointerdown', 'touchend', 'keydown']) addEventListener(n, awake, true);
   setInterval(control, 33);
   const im = new Image(); im.onload = () => E.letters(im); im.src = 'letters.png'; half = 2; new ResizeObserver(() => { fit(); lesson.fit(); once = true; }).observe(canvas); fit(); mark();  if (calm) { run = false; frame(.016); }
   let next = 1; const prepare = () => { if (next < 6) { E.body.get(next++); setTimeout(prepare, 160); } }; setTimeout(prepare, 500);
   requestAnimationFrame(loop);
-  window.__medusa = { lesson, learn, watched, E, gel, hands, ride, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, set run(x) { run = x; }, set auto(x) { auto = x; }, set held(x) { held = x; }, ext };
+  window.__vj = { lesson, learn, watched, E, gel, hands, ride, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, set run(x) { run = x; }, set auto(x) { auto = x; }, set held(x) { held = x; }, ext };
 }
 requestAnimationFrame(() => setTimeout(boot, 0));

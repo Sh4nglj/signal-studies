@@ -254,7 +254,7 @@
     return b.c;
   }
 
-  /* The canal system of a young medusa, after the traced figure (day 9 to day 12):
+  /* The canal system of a young jellyfish, after the traced figure (day 9 to day 12):
      eight straight canals (0), one tree in every gap between them (1), later sprouts that reach a tree (2)
      and the youngest, short and blind (3). Lines are lists of [radius, angle], from the rim inwards. */
   function traced(seed) {
@@ -282,7 +282,7 @@
   float vn(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h21(i),h21(i+vec2(1,0)),f.x),mix(h21(i+vec2(0,1)),h21(i+vec2(1,1)),f.x),f.y);}
   float fbm(vec2 p){float s=0.,a=.5;for(int i=0;i<5;i++){s+=a*vn(p);p=p*2.03+17.1;a*=.5;}return s;}`;
   const HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\n#define EXT 1.06\n';
-  window.MedusaCompose = HEAD + NOISE + `
+  window.JellyCompose = HEAD + NOISE + `
   in vec2 v;out vec4 o;uniform sampler2D uC;uniform int uKind;uniform float uSeed;
   void main(){
     vec2 p=(v*2.-1.)*EXT;float u=length(p),th=atan(p.y,p.x);vec2 d=p/max(u,1e-4);

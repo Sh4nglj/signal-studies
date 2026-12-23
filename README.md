@@ -27,3 +27,11 @@ Open [VJ-001 / Stigma](http://localhost:8000/vj-001-stigma/) and press **Space**
 A hand behind a translucent membrane. An interactive study of touch, attachment and withdrawal for an ESP32 touchscreen.
 
 [Film and touch studies, source and build instructions](./vj-002-possession/README.md)
+
+## [VJ-003 / Scyphozoa](./vj-003-scyphozoa/)
+
+[![Aurelia, Spiral and Chrysaora contracting on the kick](./vj-003-scyphozoa/preview.gif)](./vj-003-scyphozoa/)
+
+A jellyfish from above, printed in grain. Play it with bare hands in front of a webcam. Pinch, turn the palm, close a fist.
+
+[Play in the browser](https://youwyouw.github.io/signal-studies/vj-003-scyphozoa/) · [Gestures, keys and source](./vj-003-scyphozoa/README.md)

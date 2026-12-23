@@ -1,63 +1,72 @@
 # VJ-003 / Scyphozoa
 
-[Signal Studies](../) · Six jellyfish, seven ways of reading them
+[Signal Studies](../) · Aurelia · Corona · Specimen · Alarm · Chrysaora · Phyllorhiza
 
-A jellyfish seen from above, played by hand in front of a camera. The hand never enters the picture. It only turns values, and everything it changes lands on the beat.
+A browser instrument for bare hands and a webcam. Pinch for intensity, turn the palm for tone, close a fist to sink the music. The sound is synthesized live from a mains hum and the body contracts on its kick.
 
-![Aurelia as film, Specimen as a spiral of dots, Chrysaora as film](preview.jpg)
+![Aurelia, Spiral and Chrysaora contracting on the kick](preview.gif)
 
 ## Play
 
-**[Open it in the browser](https://youwyouw.github.io/signal-studies/vj-003-scyphozoa/)**
+[Open it in the browser](https://youwyouw.github.io/signal-studies/vj-003-scyphozoa/), turn the sound on and allow the camera. Laptop Chrome tracks hands best. On a phone, use headphones for the low end.
 
-**Tutorial** shows six gestures one by one and moves on once the camera has seen you do each of them. **Start** goes straight in. A laptop with Chrome, Edge or Safari works best. Turn the sound on.
+- **Tutorial** demonstrates six gestures with drawn hands. The camera checks each one before the next appears.
+- **Start** opens the instrument directly. Without a camera, the sliders cover the same controls.
+- **Auto** walks through the pictures while no hand is in view.
+- **Line in** and **Load track** replace the built-in score. The picture then follows the attacks in your audio.
 
-Camera frames are read on your own device and thrown away. The piece also runs without a camera: the control bar has a slider for everything the hand does.
+Hand tracking runs on the device. No camera frame leaves the browser.
 
-| Hand | What it does |
+## Gestures
+
+| Gesture | Action |
 | --- | --- |
-| Thumb to index finger | How hard it plays |
-| Palm to the camera | Crisp and high |
+| Thumb and index | Pinch for quiet, spread for full intensity |
+| Palm | Thin and crisp |
 | Back of the hand | Heavy kick and noise |
-| Fist, held | The music goes under |
-| Hand open again | It comes back on the beat |
-| Two hands apart | Longer echo |
-| Two fists, then both open | Another picture |
+| Fist | Hold to sink the music |
+| Open hand | Surface on the next half bar |
+| Two hands apart | Lengthen the echo |
+| Two fists, open both | Change to another picture on the beat |
+
+## Keys
 
 | Key | Action |
 | --- | --- |
-| 1 to 6 | Aurelia, Corona, Specimen, Alarm, Chrysaora, Phyllorhiza |
-| Q W E R T Y U | Film, rays, rings, spiral, matrix, trace, metal |
-| X | Another picture at random |
-| D | Hold to go under |
+| 1 – 6 | Aurelia / Corona / Specimen / Alarm / Chrysaora / Phyllorhiza |
+| Q / W / E / R / T / Y / U | Film / rays / rings / spiral / matrix / trace / metal |
+| X | Shuffle |
+| D | Hold to sink |
 | I | Negative or positive |
 | G | Hold for a glitch burst |
-| A | Automatic sequence |
-| M / F / H | Mute / full screen / hide the controls |
+| K | Quantize on or off |
+| B | Toggle blackout |
+| A / N | Automatic sequence / new individual |
+| M / F / H | Mute / fullscreen / hide controls |
 | Space | Pause |
 
 ## Run locally
 
+From the repository root, start a static server.
+
 ```sh
-python serve.py
+python3 -m http.server 8000 --bind 127.0.0.1
 ```
 
-It opens [localhost:8000](http://localhost:8000). There is no build step and nothing to install besides Python. The camera needs localhost or HTTPS, so opening `index.html` directly is not enough.
+Open [localhost:8000/vj-003-scyphozoa/](http://localhost:8000/vj-003-scyphozoa/). If hand tracking does not start on Windows, run `python serve.py` in this folder instead.
 
 ## Source
 
 | File | Purpose |
 | --- | --- |
-| `index.html` | Cover, control bar and styles |
-| `main.js` | Joins picture, sound, hands and controls |
-| `sound.js` | Everything you hear, made on the spot from a mains hum, clicks, noise and one chord |
-| `hands.js`, `ride.js` | Read the camera, then calm the hand before it reaches the sound |
-| `lesson.js`, `lines.js` | The tutorial and its drawn hands |
-| `body.js`, `fields.js` | The six animals and their patterns |
-| `gel.js` | The liquid metal |
-| `screen.js` | Grain, characters, echo layers and torn scan lines |
-| `hand/` | MediaPipe hand tracking |
+| `index.html` | Cover, controls and responsive layout |
+| `main.js` | Timing, transitions, audio graph and input |
+| `sound.js` | Hum, kick, clicks, noise, dub chord, tape echo and room |
+| `hands.js`, `ride.js` | Hand reading, smoothing and gesture detection |
+| `lesson.js`, `lines.js` | Tutorial logic and the drawn hands |
+| `body.js`, `fields.js` | Canal, muscle and tentacle patterns for the six animals |
+| `gel.js` | Liquid metal simulation |
+| `screen.js` | Grain, glyphs, echo layers and scan-line displacement |
+| `hand/` | MediaPipe hand landmarker |
 
-Pitch and tempo both come from the wall socket. At 60 Hz the piece runs at 128.57 BPM, at 50 Hz it runs at 125. The rim of the animal has 19 segments and each owns one click, so that loop only meets the bar again after 19 bars.
-
-Typeface, hand tracking and hand model are credited in [NOTICE.txt](NOTICE.txt).
+The mains frequency sets both pitch and tempo: 128.57 BPM at 60 Hz, 125 BPM at 50 Hz. Nineteen clicks sit around the rim, one per segment, and repeat against a sixteen-step bar. Third-party files are listed in [NOTICE.txt](NOTICE.txt).

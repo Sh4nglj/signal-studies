@@ -255,7 +255,7 @@
     const jobs = [];
     function sh(type, src) { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; }
     function prog(v, f) { const o = { p: gl.createProgram(), u: {} }, a = sh(gl.VERTEX_SHADER, v), b = sh(gl.FRAGMENT_SHADER, f); gl.attachShader(o.p, a); gl.attachShader(o.p, b); gl.linkProgram(o.p); jobs.push([o, a, b]); return o; }
-    const P = { compose: prog(QUAD, window.MedusaCompose), surf: prog(SURF_V, SURF_F), dot: prog(DOT_V, DOT_F), veil: prog(VEIL_V, VEIL_F), seg: prog(SEG_V, SEG_F), piv: prog(PIV_V, PIV_F), feed: prog(QUAD, FEED), blur: prog(QUAD, BLUR), final: prog(QUAD, FINAL) };
+    const P = { compose: prog(QUAD, window.JellyCompose), surf: prog(SURF_V, SURF_F), dot: prog(DOT_V, DOT_F), veil: prog(VEIL_V, VEIL_F), seg: prog(SEG_V, SEG_F), piv: prog(PIV_V, PIV_F), feed: prog(QUAD, FEED), blur: prog(QUAD, BLUR), final: prog(QUAD, FINAL) };
     for (let i = 0; i < 6; i++) P['line' + i] = prog(LINE_V(i), LINE_F);
     jobs.forEach(([o, a, b]) => { if (!gl.getProgramParameter(o.p, gl.LINK_STATUS)) throw new Error([gl.getProgramInfoLog(o.p), gl.getShaderInfoLog(a), gl.getShaderInfoLog(b)].join('\n')); const n = gl.getProgramParameter(o.p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const k = gl.getActiveUniform(o.p, i).name; o.u[k.replace('[0]', '')] = gl.getUniformLocation(o.p, k); } });
     const empty = gl.createVertexArray();
@@ -369,5 +369,5 @@
     }
     return { light, ink, resize, get, set lite(v) { lite = v; }, get lite() { return lite; }, strike(angle, forks, jag) { strike(seeds[0], angle, forks, jag); }, reseed(k, v) { seeds[k] = v; build(k); }, seeds, NP, ND, float: !!hf };
   }
-  window.Medusa = { start, NP, RIM };
+  window.Jelly = { start, NP, RIM };
 })();

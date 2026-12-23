@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VJ-003 Medusa, hands</title>
+<meta name="claude:search" content="A live audiovisual instrument. Six jellyfish seen from above, printed in black on white paper with grain, characters, echo layers and torn scan lines, read as film, rays, rings, spiral, dot matrix, colour tracing or liquid metal. A mains hum, clicks, kick, noise and a dub chord are generated on the spot. A hand in front of the camera plays it: thumb to index is force, the palm is crisp, the back is heavy, a fist takes the music under and an open hand brings it back on the beat. Sliders, a line input or a music file work too.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light;--paper:#ececec;--ink:#0b0b0b;--mid:#5c5c5c;--hair:#0b0b0b40}
+.pos{color-scheme:dark;--paper:#090909;--ink:#ededed;--mid:#a2a2a2;--hair:#ededed4d}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+@font-face{font-family:"Fragment Mono";src:url(fragment.woff2) format("woff2");font-display:block}
+body{margin:0;background:#ececec;font:13px/20px "Fragment Mono",ui-monospace,Menlo,Consolas,monospace;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+:focus-visible{outline:1px solid var(--ink);outline-offset:3px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+#stage{position:relative;height:100%;background:var(--paper);color:var(--ink);overflow:hidden}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+#say{position:absolute;left:20px;top:18px;max-width:calc(100% - 40px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0;transition:opacity .25s;pointer-events:none}
+#say.on{opacity:1}
+#side{position:absolute;right:20px;top:20px;width:208px;pointer-events:none}
+#mon{display:block;width:100%;image-rendering:pixelated}
+#read{white-space:pre;margin-top:4px;min-height:20px}
+#beat{display:flex;gap:3px;margin-top:5px}
+#beat i{flex:1;height:4px;background:linear-gradient(var(--ink),var(--ink)) 0 0/var(--f,0%) 100% no-repeat,var(--hair)}
+.dead::after{content:"This browser cannot draw it. A current Chrome, Edge or Safari with WebGL 2 is needed.";position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+.foot{position:absolute;bottom:18px;z-index:2}
+.foot.l{left:20px;pointer-events:none}
+.foot.r{right:20px;display:flex;gap:26px}
+.foot button{position:relative;border-bottom:1px solid var(--ink);line-height:20px;white-space:nowrap}
+.foot button::before{content:"";position:absolute;inset:-14px -12px}
+.foot button:hover{border-bottom-width:2px;margin-bottom:-1px}
+#gate h1{font:inherit;margin:0}
+.drawn{position:absolute;pointer-events:none}
+#word{display:inline-block;background:linear-gradient(var(--ink),var(--ink)) 0 100%/var(--p,0%) 1px no-repeat,linear-gradient(var(--hair),var(--hair)) 0 100%/100% 1px no-repeat}
+#stage.learn #panel{display:none}
+</style>
+<main id="stage" class="wait">
+  <canvas id="view" tabindex="-1" aria-label="A jellyfish seen from above. Click for a contraction, drag to tilt it."></canvas>
+  <div id="say" role="status"></div>
+  <div id="side" hidden><canvas id="mon" width="448" height="336" aria-label="What the camera reads from your hand"></canvas><div id="beat"><i></i><i></i><i></i><i></i></div><div id="read"></div></div>
+  <section id="gate">
+    <div class="foot l">VJ-003<h1>Scyphozoa</h1></div>
+    <div class="foot r"><button type="button" id="learn" title="Six gestures, one by one, with the camera">Tutorial</button><button type="button" id="go" title="Asks for the camera. Its frames are read on this device and thrown away">Start</button></div>
+  </section>
+  <section id="lesson" aria-label="Tutorial" hidden>
+    <canvas class="drawn"></canvas><canvas class="drawn"></canvas>
+    <div class="foot l" role="status"><div id="nth"></div><div id="word"></div></div>
+    <div class="foot r"><button type="button" id="skip" title="Esc. Leaves the tutorial">Skip</button></div>
+  </section>
+<style>
+#panel{position:absolute;inset:auto 0 0 0;padding:10px 18px 12px;background:color-mix(in srgb,var(--paper) 95%,transparent);border-top:1px solid var(--hair);display:grid;gap:2px;transition:opacity .35s,transform .35s}
+@media (max-width:1300px){#panel{font-size:12px;letter-spacing:-.02em}}
+#panel.off{opacity:0;transform:translateY(8px);pointer-events:none}
+.row{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:0 28px}
+.set{display:flex;flex-wrap:wrap;gap:0 15px;align-items:center}
+.set button{min-height:32px;color:var(--mid);white-space:nowrap}
+.set button:hover{color:var(--ink)}
+.set button:disabled{opacity:.35;cursor:default}
+.set button[aria-pressed=true]{color:var(--ink);box-shadow:inset 0 -9px 0 -8px var(--ink)}
+#sink{touch-action:none;user-select:none;-webkit-user-select:none;background:linear-gradient(var(--ink),var(--ink)) 0 calc(100% - 5px)/var(--f,0%) 3px no-repeat}
+#sink.down{color:var(--ink)}
+.set label{display:flex;gap:8px;align-items:center;min-height:32px}
+input[type=range]{appearance:none;-webkit-appearance:none;width:clamp(56px,6.4vw,104px);height:24px;margin:0;background:none;cursor:ew-resize;touch-action:none}
+input[type=range]::-webkit-slider-runnable-track{height:1px;background:var(--mid)}
+input[type=range]::-moz-range-track{height:1px;background:var(--mid)}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:3px;height:17px;margin-top:-8px;background:var(--ink);border:0;border-radius:0}
+input[type=range]::-moz-range-thumb{width:3px;height:17px;background:var(--ink);border:0;border-radius:0}
+@media (max-width:760px){#side{width:132px}#read{white-space:pre-wrap}.row{justify-content:flex-start;gap:0 20px}.set{gap:0 13px}.set button,.set label{min-height:36px}#panel{padding:8px 14px 10px}}
+</style>
+  <div id="panel" hidden>
+    <div class="row">
+      <div class="set" role="group" aria-label="Reading"><button type="button" data-look="0" title="Q">Film</button><button type="button" data-look="1" title="W">Rays</button><button type="button" data-look="2" title="E">Rings</button><button type="button" data-look="3" title="R">Spiral</button><button type="button" data-look="4" title="T">Matrix</button><button type="button" data-look="5" title="Y">Trace</button><button type="button" data-look="6" title="U">Metal</button></div>
+      <div class="set" role="group" aria-label="Animal"><button type="button" data-body="0" title="1">Aurelia</button><button type="button" data-body="1" title="2">Corona</button><button type="button" data-body="2" title="3">Specimen</button><button type="button" data-body="3" title="4">Alarm</button><button type="button" data-body="4" title="5">Chrysaora</button><button type="button" data-body="5" title="6">Phyllorhiza</button></div>
+      <div class="set" role="group" aria-label="Print"><button type="button" data-tone="1" title="I">Negative</button><button type="button" data-tone="0" title="I">Positive</button></div>
+      <div class="set" role="group" aria-label="Run"><button type="button" id="auto" title="A. Walks through all pictures while no hand is there">Auto</button><button type="button" id="shuffle" title="X, or close both hands and open them together. A random other picture, on the beat">Shuffle</button><button type="button" id="born" title="N">New individual</button><button type="button" id="again" title="The six gestures, one by one, with the camera">Tutorial</button></div>
+    </div>
+    <div class="row">
+      <div class="set" role="group" aria-label="Sound and picture together">
+        <label title="Thumb to index does this">Intensity<input type="range" id="k-force" data-knob="force" min="0" max="100" value="50"></label>
+        <label title="Turning the palm does this">Heavy<input type="range" id="k-colour" data-knob="colour" min="-100" max="100" value="0">Crisp</label>
+        <label title="Tape echo, and older layers of the picture">Echo<input type="range" id="k-echo" data-knob="echo" min="0" max="100" value="50"></label>
+        <label title="Closes the filter, and the focus">Blur<input type="range" id="k-blur" data-knob="blur" min="0" max="100" value="18"></label>
+        <label title="Tape hiss, and grain">Grain<input type="range" id="k-grain" data-knob="grain" min="0" max="100" value="50"></label>
+        <label title="Coarse steps in the sound, and characters">ASCII<input type="range" id="k-ascii" data-knob="ascii" min="0" max="100" value="30"></label>
+        <label title="Torn scan lines on every hit. Hold G for a burst">Glitch<input type="range" id="k-glitch" data-knob="glitch" min="0" max="100" value="50"></label>
+      </div>
+      <div class="set" role="group" aria-label="Depth"><button type="button" id="sink" title="D. Hold it down like a fist: the music goes under. Let go: it comes back on the beat">Hold to sink</button><button type="button" id="quant" title="K. On: changes wait for the beat, a fist takes the music under. Off: the hand is wired straight to the sound, a fist is quiet">Quantize</button></div>
+      <div class="set" role="group" aria-label="Parts"><button type="button" data-lane="kick">Kick</button><button type="button" data-lane="hum">Hum</button><button type="button" data-lane="tick">Clicks</button><button type="button" data-lane="chord">Chord</button></div>
+      <div class="set" role="group" aria-label="Mains"><button type="button" data-hz="60" title="Detroit, New York: 128.57 bpm">60 Hz</button><button type="button" data-hz="50" title="Berlin: 125 bpm">50 Hz</button></div>
+      <div class="set" role="group" aria-label="Inputs"><button type="button" id="cam" title="C">Camera</button><button type="button" id="watch" title="V. The small picture of your hands" hidden>Monitor</button><button type="button" id="line" title="Follow a microphone or an audio interface">Line in</button><button type="button" id="song" title="Follow a music file">Load track</button><button type="button" id="mute" title="M">Mute</button><button type="button" id="full" title="F. H hides these controls">Full screen</button><input type="file" id="file" accept="audio/*,.mp3,.wav,.flac,.m4a,.ogg" hidden></div>
+    </div>
+  </div>
+</main>
+<script src="fields.js"></script>
+<script src="body.js"></script>
+<script src="gel.js"></script>
+<script src="screen.js"></script>
+<script src="hands.js"></script>
+<script src="ride.js"></script>
+<script src="sound.js"></script>
+<script src="lines.js"></script>
+<script src="lesson.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

@@ -15,6 +15,7 @@ const MODULES = [
   { file: 'screen.js', globalName: 'Stage', keys: ['start', 'TINT', 'tintAt', 'spectrum'], fnKeys: ['start', 'tintAt', 'spectrum'] },
   { file: 'hands.js', globalName: 'Hands', keys: ['make'], fnKeys: ['make'] },
   { file: 'demo.js', globalName: 'Demo', keys: ['TRACKS', 'synthesizeTrack', 'synthesizePair'], fnKeys: ['synthesizeTrack', 'synthesizePair'] },
+  { file: 'beatgrid.js', globalName: 'Beatgrid', keys: ['MIN_BPM', 'MAX_BPM', 'MIN_RATE', 'MAX_RATE', 'NATIVE_RETURN_SEC', 'resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'], fnKeys: ['resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'] },
   { file: 'deck.js', globalName: 'Decks', keys: ['SPECIES', 'isAudioFile', 'make'], fnKeys: ['isAudioFile', 'make'] },
 ];
 

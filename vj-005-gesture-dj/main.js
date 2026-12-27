@@ -135,18 +135,30 @@ function boot() {
   function loadDemoTracks() {
     if (!ctx || !decks) return null;
     const pair = Demo.synthesizePair(ctx);
-    decks.loadBuffer('A', pair.A.buffer, { name: pair.A.name, bpm: pair.A.bpm });
-    decks.loadBuffer('B', pair.B.buffer, { name: pair.B.name, bpm: pair.B.bpm });
+    decks.loadBufferAsync('A', pair.A.buffer, { name: pair.A.name }).catch(err => {
+      console.warn('Demo A analysis failed:', err);
+    });
+    decks.loadBufferAsync('B', pair.B.buffer, { name: pair.B.name }).catch(err => {
+      console.warn('Demo B analysis failed:', err);
+    });
     renderDeckUi();
     return pair;
   }
 
+  function formatPitchDelta(rate) {
+    if (!Number.isFinite(rate) || Math.abs(rate - 1) < 0.0005) return '';
+    const pct = (rate - 1) * 100;
+    return (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%';
+  }
+
   function renderDeckUi() {
     if (!decks) return;
+    const master = decks.getMasterState();
     for (const id of ['A', 'B']) {
       const k = id.toLowerCase();
       const st = decks.getState(id);
       const card = $('#deck-' + k);
+      const roleEl = $('#role-' + k);
       const title = $('#title-' + k);
       const meta = $('#meta-' + k);
       const playBtn = $('#play-' + k);
@@ -154,20 +166,61 @@ function boot() {
       if (!card) continue;
 
       card.classList.toggle('playing', st.playing);
+      card.classList.toggle('master', st.isMaster);
       title.textContent = st.name || 'No track loaded';
+
+      if (roleEl) {
+        if (st.isMaster) {
+          roleEl.textContent = master.locked
+            ? 'MASTER · LOCK'
+            : st.returningToNative
+              ? 'MASTER · GLIDE'
+              : 'MASTER';
+        } else if (st.playing && master.locked) {
+          roleEl.textContent = st.syncClamped ? 'SYNC · ±20% CAP' : 'SYNC';
+        } else {
+          roleEl.textContent = '';
+        }
+      }
+
       const pos = decks.getPosition(id);
-      const bpmText = st.bpm ? st.bpm + ' BPM · ' : '';
+      const liveBpm = st.effectiveBpm || st.nativeBpm;
+      const pitch = formatPitchDelta(st.playbackRate);
+      const bpmText = liveBpm
+        ? liveBpm.toFixed(1) + ' BPM' + (pitch ? ' (' + pitch + ')' : '') + ' · '
+        : '';
       meta.textContent = st.loaded ? bpmText + formatTime(pos) + ' / ' + formatTime(st.duration) : '--:--';
       playBtn.textContent = st.playing ? 'Pause' : 'Play';
       playBtn.setAttribute('aria-pressed', String(st.playing));
       playBtn.disabled = !st.loaded || st.loading;
-      status.textContent = st.loading
-        ? 'Decoding audio…'
-        : st.playing
-          ? 'Playing'
-          : st.loaded
-            ? 'Ready · drop MP3 / WAV / OGG / FLAC'
-            : 'Drop MP3 / WAV / OGG / FLAC';
+
+      $$('[data-deck-cal="' + id + '"]').forEach(btn => {
+        btn.disabled = !st.loaded || st.loading;
+      });
+
+      if (st.loading) {
+        status.textContent = 'Decoding audio…';
+      } else if (st.analyzing) {
+        status.textContent = 'Analyzing beatgrid…';
+      } else if (st.playing) {
+        if (st.returningToNative && st.nativeBpm) {
+          status.textContent = 'Gliding back to native ' + st.nativeBpm.toFixed(1) + ' BPM';
+        } else if (!st.isMaster && master.locked && master.masterBpm) {
+          const foldNote = st.syncOctave === 2 ? ' · 2× fold' : st.syncOctave === 0.5 ? ' · ½× fold' : '';
+          const capNote = st.syncClamped ? ' · clamped ±20%' : '';
+          status.textContent = 'Synced to ' + master.masterBpm.toFixed(1) + ' BPM' + foldNote + capNote;
+        } else if (st.isMaster && master.locked && master.masterBpm) {
+          status.textContent = 'Master locked at ' + master.masterBpm.toFixed(1) + ' BPM';
+        } else {
+          status.textContent = st.nativeBpm ? 'Playing · native ' + st.nativeBpm.toFixed(1) + ' BPM' : 'Playing';
+        }
+      } else if (st.loaded) {
+        status.textContent = st.nativeBpm
+          ? 'Ready · ' + st.nativeBpm.toFixed(1) + ' BPM · phase ' + Math.round(st.downbeat * 1000) + ' ms'
+          : 'Ready · drop MP3 / WAV / OGG / FLAC';
+      } else {
+        status.textContent = 'Drop MP3 / WAV / OGG / FLAC';
+      }
     }
     const muteBtn = $('#mute-btn');
     if (muteBtn) muteBtn.setAttribute('aria-pressed', String(decks.muted));
@@ -651,6 +704,36 @@ function boot() {
     });
   });
 
+  const PHASE_NUDGE_SEC = 0.015;
+  $$('[data-cal]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const deckId = btn.dataset.deckCal;
+      const action = btn.dataset.cal;
+      if (action === 'half') {
+        const bpm = decks.halfTempo(deckId);
+        if (bpm) say('Deck ' + deckId + ' ÷2 · ' + bpm.toFixed(1) + ' BPM');
+      } else if (action === 'double') {
+        const bpm = decks.doubleTempo(deckId);
+        if (bpm) say('Deck ' + deckId + ' ×2 · ' + bpm.toFixed(1) + ' BPM');
+      } else if (action === 'tap') {
+        const res = decks.tapTempo(deckId, performance.now() / 1000);
+        if (res.updated && res.bpm) {
+          say('Deck ' + deckId + ' Tap · ' + res.bpm.toFixed(1) + ' BPM');
+        } else {
+          say('Deck ' + deckId + ' Tap…');
+        }
+      } else if (action === 'nudge-back') {
+        decks.nudgeBeatPhase(deckId, -PHASE_NUDGE_SEC);
+        say('Deck ' + deckId + ' phase -15 ms');
+      } else if (action === 'nudge-fwd') {
+        decks.nudgeBeatPhase(deckId, PHASE_NUDGE_SEC);
+        say('Deck ' + deckId + ' phase +15 ms');
+      }
+      renderDeckUi();
+    });
+  });
+
   $$('[data-load]').forEach(btn => {
     btn.addEventListener('click', () => {
       const id = btn.dataset.load.toLowerCase();
@@ -809,6 +892,7 @@ function boot() {
     E,
     ctx,
     decks,
+    Beatgrid: window.Beatgrid,
     gel,
     morph,
     spec,

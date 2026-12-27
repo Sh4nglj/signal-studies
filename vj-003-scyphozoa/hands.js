@@ -41,7 +41,7 @@
     };
 
     /* ---- the monitor: a small mirror that shows what is being read ---- */
-    const tiny = document.createElement('canvas'), tx = tiny.getContext('2d', { willReadFrequently: true }), TW = 112, TH = 84; tiny.width = TW; tiny.height = TH; const shot = tx.createImageData(TW, TH); let drawn = 0;
+    const TW = 112, TH = 84, tiny = typeof document !== 'undefined' ? document.createElement('canvas') : null, tx = tiny ? tiny.getContext('2d', { willReadFrequently: true }) : null; if (tiny) { tiny.width = TW; tiny.height = TH; } const shot = tx ? tx.createImageData(TW, TH) : null; let drawn = 0;
     H.monitor = (canvas, t, neg) => {
       if (t - drawn < 40) return; drawn = t; const v = H.video, x = canvas.getContext('2d'), W = canvas.width, Hh = canvas.height, ink = neg ? '#0b0b0b' : '#ededed', k = W / TW;
       if (H.state === 'on' && v && v.readyState >= 2) {
@@ -75,5 +75,5 @@
     H.test = (found, t) => take(found, t);     // the same path, with given points
     return H;
   }
-  window.Hands = { make };
+  const api = { make }; if (typeof window !== 'undefined') window.Hands = api; if (typeof module !== 'undefined') module.exports = api;
 })();

@@ -42,13 +42,19 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 .deck-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .deck-id{letter-spacing:.08em;color:var(--mid)}
 .deck.playing .deck-id{color:var(--ink)}
+.deck-role{font-size:10px;letter-spacing:.06em;color:var(--mid);white-space:nowrap}
+.deck.master .deck-role{color:var(--ink)}
 .deck-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .deck-meta{color:var(--mid);white-space:nowrap}
-.deck-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.deck-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
 .deck-btns{display:flex;align-items:center;gap:14px}
 .deck-btns button{min-height:26px;border-bottom:1px solid var(--hair);color:var(--ink);white-space:nowrap}
 .deck-btns button:hover{border-bottom-color:var(--ink)}
 .deck-btns button[aria-pressed=true]{border-bottom:2px solid var(--ink)}
+.deck-cal{display:flex;align-items:center;gap:5px}
+.deck-cal button{min-height:22px;padding:0 5px;border:1px solid var(--hair);color:var(--mid);font-size:11px;line-height:20px;white-space:nowrap}
+.deck-cal button:hover{color:var(--ink);border-color:var(--ink)}
+.deck-cal button:disabled{opacity:.35;cursor:default}
 .deck-hint{color:var(--mid);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 
 .controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 24px}
@@ -79,6 +85,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       <div class="deck" id="deck-a" data-deck="A" aria-label="Deck A drop zone">
         <div class="deck-head">
           <span class="deck-id">DECK A</span>
+          <span class="deck-role" id="role-a"></span>
           <span class="deck-title" id="title-a">Synthesizing demo…</span>
           <span class="deck-meta" id="meta-a">--:--</span>
         </div>
@@ -88,13 +95,21 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
             <button type="button" id="load-a" data-load="A" title="Load a local audio file onto Deck A">Load file</button>
             <input type="file" id="file-a" data-file="A" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
           </div>
-          <span class="deck-hint" id="status-a">Drop MP3 / WAV / OGG / FLAC</span>
+          <div class="deck-cal" role="group" aria-label="Deck A BPM calibration">
+            <button type="button" data-cal="half" data-deck-cal="A" title="Halve detected BPM">÷2</button>
+            <button type="button" data-cal="double" data-deck-cal="A" title="Double detected BPM">×2</button>
+            <button type="button" data-cal="tap" data-deck-cal="A" title="Tap tempo for Deck A">Tap</button>
+            <button type="button" data-cal="nudge-back" data-deck-cal="A" title="Nudge beatgrid -15 ms">-</button>
+            <button type="button" data-cal="nudge-fwd" data-deck-cal="A" title="Nudge beatgrid +15 ms">+</button>
+          </div>
         </div>
+        <span class="deck-hint" id="status-a">Drop MP3 / WAV / OGG / FLAC</span>
       </div>
 
       <div class="deck" id="deck-b" data-deck="B" aria-label="Deck B drop zone">
         <div class="deck-head">
           <span class="deck-id">DECK B</span>
+          <span class="deck-role" id="role-b"></span>
           <span class="deck-title" id="title-b">Synthesizing demo…</span>
           <span class="deck-meta" id="meta-b">--:--</span>
         </div>
@@ -104,8 +119,15 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
             <button type="button" id="load-b" data-load="B" title="Load a local audio file onto Deck B">Load file</button>
             <input type="file" id="file-b" data-file="B" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
           </div>
-          <span class="deck-hint" id="status-b">Drop MP3 / WAV / OGG / FLAC</span>
+          <div class="deck-cal" role="group" aria-label="Deck B BPM calibration">
+            <button type="button" data-cal="half" data-deck-cal="B" title="Halve detected BPM">÷2</button>
+            <button type="button" data-cal="double" data-deck-cal="B" title="Double detected BPM">×2</button>
+            <button type="button" data-cal="tap" data-deck-cal="B" title="Tap tempo for Deck B">Tap</button>
+            <button type="button" data-cal="nudge-back" data-deck-cal="B" title="Nudge beatgrid -15 ms">-</button>
+            <button type="button" data-cal="nudge-fwd" data-deck-cal="B" title="Nudge beatgrid +15 ms">+</button>
+          </div>
         </div>
+        <span class="deck-hint" id="status-b">Drop MP3 / WAV / OGG / FLAC</span>
       </div>
     </div>
 
@@ -146,6 +168,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 <script src="screen.js"></script>
 <script src="hands.js"></script>
 <script src="demo.js"></script>
+<script src="beatgrid.js"></script>
 <script src="deck.js"></script>
 <script src="main.js"></script>
 </body>

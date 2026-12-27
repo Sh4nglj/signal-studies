@@ -358,7 +358,8 @@ function boot() {
         active = true;
       } else if (g.anyPresent) {
         const spPct = Math.round(g.offsets.species * 100);
-        label = 'SPECIES ' + (spPct >= 0 ? '+' : '') + spPct + '%';
+        const tiltTag = g.offsets.speciesTilt > 0.25 ? ' CRISP' : (g.offsets.speciesTilt < -0.25 ? ' DEEP' : '');
+        label = 'SPECIES ' + spPct + '%' + tiltTag;
         active = true;
       } else if (hands && hands.state === 'opening') {
         label = 'STARTING WEBCAM…';
@@ -419,6 +420,7 @@ function boot() {
         filter: g.offsets.filter,
         reverb: g.offsets.reverb,
         species: g.offsets.species,
+        speciesTilt: g.offsets.speciesTilt,
         spread: g.offsets.spread,
         freeze: effectiveFreezeOffset,
       });
@@ -451,7 +453,8 @@ function boot() {
     const hasActiveOffsets =
       Math.abs(g.offsets.filter) > 0 ||
       g.offsets.reverb > 0 ||
-      Math.abs(g.offsets.species) > 0 ||
+      g.offsets.species > 0 ||
+      Math.abs(g.offsets.speciesTilt) > 0 ||
       g.offsets.spread > 0 ||
       effectiveFreezeOffset > 0 ||
       pendingGestureFreezeReleaseAt !== null ||
@@ -835,7 +838,7 @@ function boot() {
       reverbVal.textContent = Math.round(st.effective.reverb * 100) + '%';
     }
     if (speciesVal) {
-      speciesVal.textContent = st.speciesName + ' ' + Math.round(Math.abs(st.effective.species) * 100) + '%';
+      speciesVal.textContent = st.speciesName + ' ' + Math.round(st.effective.species * 100) + '%';
     }
     if (freezeBtn) {
       freezeBtn.setAttribute('aria-pressed', String(st.freeze.active));
@@ -1004,7 +1007,7 @@ function boot() {
     const stepN = Math.floor(T * 8);
 
     const fxSt = decks && decks.fx ? decks.fx.getState() : null;
-    const fxIntensity = fxSt ? clamp(Math.abs(fxSt.effective.species) + fxSt.effective.spread * 0.7, 0, 1) : 0;
+    const fxIntensity = fxSt ? clamp(fxSt.effective.species + fxSt.effective.spread * 0.7, 0, 1) : 0;
     const fxSpread = fxSt ? fxSt.effective.spread : 0;
     const fxFreeze = fxSt ? fxSt.effective.freeze : 0;
     const fxReverb = fxSt ? fxSt.effective.reverb : 0;
@@ -1252,48 +1255,24 @@ function boot() {
     say('Freeze released');
   }
 
-  const fxFilterEl = $('#fx-filter');
-  const fxReverbEl = $('#fx-reverb');
-  const fxSpeciesEl = $('#fx-species');
-  if (fxFilterEl) {
-    fxFilterEl.addEventListener('input', () => {
+  function bindFxSlider(selector, key) {
+    const el = $(selector);
+    if (!el) return;
+    el.addEventListener('input', () => {
       if (!decks || !decks.fx) return;
-      decks.fx.setBaselines({ filter: Number(fxFilterEl.value) });
+      decks.fx.setBaselines({ [key]: Number(el.value) });
       renderFxUi();
     });
-    fxFilterEl.addEventListener('dblclick', () => {
+    el.addEventListener('dblclick', () => {
       if (!decks || !decks.fx) return;
-      fxFilterEl.value = '0';
-      decks.fx.setBaselines({ filter: 0 });
-      renderFxUi();
-    });
-  }
-  if (fxReverbEl) {
-    fxReverbEl.addEventListener('input', () => {
-      if (!decks || !decks.fx) return;
-      decks.fx.setBaselines({ reverb: Number(fxReverbEl.value) });
-      renderFxUi();
-    });
-    fxReverbEl.addEventListener('dblclick', () => {
-      if (!decks || !decks.fx) return;
-      fxReverbEl.value = '0';
-      decks.fx.setBaselines({ reverb: 0 });
+      el.value = '0';
+      decks.fx.setBaselines({ [key]: 0 });
       renderFxUi();
     });
   }
-  if (fxSpeciesEl) {
-    fxSpeciesEl.addEventListener('input', () => {
-      if (!decks || !decks.fx) return;
-      decks.fx.setBaselines({ species: Number(fxSpeciesEl.value) });
-      renderFxUi();
-    });
-    fxSpeciesEl.addEventListener('dblclick', () => {
-      if (!decks || !decks.fx) return;
-      fxSpeciesEl.value = '0';
-      decks.fx.setBaselines({ species: 0 });
-      renderFxUi();
-    });
-  }
+  bindFxSlider('#fx-filter', 'filter');
+  bindFxSlider('#fx-reverb', 'reverb');
+  bindFxSlider('#fx-species', 'species');
 
   const fxFreezeBtn = $('#fx-freeze');
   if (fxFreezeBtn) {
@@ -1311,7 +1290,7 @@ function boot() {
   if (fxResetBtn) {
     fxResetBtn.addEventListener('click', () => {
       if (!decks || !decks.fx) return;
-      decks.fx.setBaselines({ filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 });
+      decks.fx.setBaselines({ filter: 0, reverb: 0, species: 0, speciesTilt: 0, spread: 0, freeze: 0 });
       freezeHeld = false;
       renderFxUi();
       say('FX baselines reset');

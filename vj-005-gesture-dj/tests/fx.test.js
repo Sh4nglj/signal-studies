@@ -188,15 +188,19 @@ test('All six Species remain transparent at neutral controls and expose distinct
   assert.ok(signatures[3].bpQ > 5.0, `Alarm bandpass Q should be high resonance, got ${signatures[3].bpQ}`);
   assert.ok(signatures[3].dub > 0.35, 'Alarm should send strong beat-synced dub delay throws');
 
-  // Verify Alarm bandpass sweeps wide frequency range across bipolar species polarity (+0.85 vs -0.85)
+  // Verify Alarm bandpass sweeps wide frequency range across speciesTilt (+1 crisp/bright vs -1 deep/dark)
+  // without cancelling positive HUD species depth baseline
   fx.setSpecies(3);
-  fx.setBaselines({ species: 0.85 });
+  fx.setBaselines({ species: 0.85, speciesTilt: 0 });
+  fx.setGestureOffsets({ species: 0.15, speciesTilt: 1.0 });
   ctx.advance(0.5);
   const alarmBrightHz = fx.nodes.alarmBandpass.frequency.valueAt(ctx.currentTime);
-  fx.setBaselines({ species: -0.85 });
+  fx.setGestureOffsets({ species: 1.0, speciesTilt: -1.0 });
   ctx.advance(0.5);
   const alarmDarkHz = fx.nodes.alarmBandpass.frequency.valueAt(ctx.currentTime);
   assert.ok(alarmBrightHz - alarmDarkHz > 900, `Alarm bandpass must sweep widely: bright=${alarmBrightHz}, dark=${alarmDarkHz}`);
+  assert.equal(fx.getState().effective.species, 1, 'back-of-hand tilt must never cancel positive HUD species baseline');
+  fx.setGestureOffsets({ species: 0, speciesTilt: 0 });
 
   // Species 4: Chrysaora — wide stereo detuned chorus/phaser + electric sparkle
   assert.ok(signatures[4].chorus > 0.3, 'Chrysaora should engage wide stereo chorus/phaser');
@@ -301,6 +305,64 @@ test('HUD baselines and gesture offsets stack additively with clamping, preserve
   }
 });
 
+test('Two-hand apart spread widens stereo image symmetrically across all 6 Species and parallel Reverb/Dub returns', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const fx = SpeciesFX.make(ctx, { species: 0, bpm: 124 });
+
+  // Verify symmetric wet stereo panner pair and symmetric dub panner pair exist and route to output
+  assert.ok(fx.nodes.wetPanL && fx.nodes.wetPanR, 'expected balanced wetPanL/wetPanR stereo spread nodes');
+  assert.ok(fx.nodes.dubPanL && fx.nodes.dubPanR, 'expected balanced dubPanL/dubPanR stereo spread nodes');
+  assert.ok(canReach(fx.nodes.wetPanL, fx.output) && canReach(fx.nodes.wetPanR, fx.output));
+  assert.ok(canReach(fx.nodes.dubPanL, fx.output) && canReach(fx.nodes.dubPanR, fx.output));
+
+  // Verify non-Chrysaora species wet outputs feed both symmetric L & R wet panners
+  for (const branchNode of [
+    fx.nodes.reverbReturn,
+    fx.nodes.aureliaWetGain,
+    fx.nodes.coronaWetGain,
+    fx.nodes.specimenWetGain,
+    fx.nodes.alarmWetGain,
+    fx.nodes.combWetGain,
+  ]) {
+    assert.ok(canReach(branchNode, fx.nodes.wetPanL) && canReach(branchNode, fx.nodes.wetPanR),
+      'wet branch must route through balanced L/R stereo widener');
+  }
+
+  // Test across all 6 Species: Aurelia, Corona, Specimen, Alarm, Chrysaora, Phyllorhiza
+  fx.setBaselines({ species: 0.35, reverb: 0.3 });
+  for (let sp = 0; sp < 6; sp++) {
+    fx.setSpecies(sp);
+    fx.setGestureOffsets({ spread: 0 });
+    ctx.advance(0.4);
+    const t0 = ctx.currentTime;
+    const baseSt = fx.getState(t0);
+    const wetL0 = fx.nodes.wetPanL.pan.valueAt(t0);
+    const wetR0 = fx.nodes.wetPanR.pan.valueAt(t0);
+    const dubL0 = fx.nodes.dubPanL.pan.valueAt(t0);
+    const dubR0 = fx.nodes.dubPanR.pan.valueAt(t0);
+
+    assert.ok(Math.abs(wetL0 + wetR0) < 1e-4, `Species ${baseSt.speciesName} wet pan must be symmetric at spread=0`);
+    assert.ok(Math.abs(dubL0 + dubR0) < 1e-4, `Species ${baseSt.speciesName} dub pan must be symmetric at spread=0`);
+
+    // Widen with two-hand apart spread = 0.9
+    fx.setGestureOffsets({ spread: 0.9 });
+    ctx.advance(0.4);
+    const t1 = ctx.currentTime;
+    const wideSt = fx.getState(t1);
+    const wetL1 = fx.nodes.wetPanL.pan.valueAt(t1);
+    const wetR1 = fx.nodes.wetPanR.pan.valueAt(t1);
+    const dubL1 = fx.nodes.dubPanL.pan.valueAt(t1);
+    const dubR1 = fx.nodes.dubPanR.pan.valueAt(t1);
+
+    assert.ok(wideSt.stereoWidth > baseSt.stereoWidth + 0.20,
+      `Species ${wideSt.speciesName} stereoWidth must widen with spread: base=${baseSt.stereoWidth}, wide=${wideSt.stereoWidth}`);
+    assert.ok(wetL1 < -0.65 && wetR1 > 0.65 && Math.abs(wetL1 + wetR1) < 1e-4,
+      `Species ${wideSt.speciesName} wet L/R pan must widen symmetrically: L=${wetL1}, R=${wetR1}`);
+    assert.ok(dubL1 < -0.65 && dubR1 > 0.65 && Math.abs(dubL1 + dubR1) < 1e-4,
+      `Species ${wideSt.speciesName} dub L/R pan must widen symmetrically (never leftward-only): L=${dubL1}, R=${dubR1}`);
+  }
+});
+
 test('Momentary Freeze / Wash attenuates low-end, sustains wet tails below sub-unity ceiling, and drops back cleanly at quantized release', () => {
   const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 1.0 });
   const fx = SpeciesFX.make(ctx, { species: 0, bpm: 120 });
@@ -344,6 +406,64 @@ test('Momentary Freeze / Wash attenuates low-end, sustains wet tails below sub-u
   const fbSettled = fx.nodes.dubFbGain.gain.valueAt(3.0);
   assert.ok(fbMidDecay > fbSettled + 0.12 && fbMidDecay < 0.92, `expected natural wet feedback tail decay, got mid=${fbMidDecay}, settled=${fbSettled}`);
   assert.ok(fx.nodes.reverbSend.gain.valueAt(2.5) < 0.02, 'Reverb send returns cleanly to baseline 0 after release');
+});
+
+test('Quantized Freeze release survives 60 Hz setGestureOffsets and slider updates, and cancels cleanly if re-engaged before beat', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 1.0 });
+  const fx = SpeciesFX.make(ctx, { species: 0, bpm: 120 });
+
+  // Engage Freeze at t = 1.0 and settle by t = 1.6
+  fx.setFreeze(true);
+  ctx.setTime(1.6);
+  assert.ok(fx.nodes.freezeHP.frequency.valueAt(1.6) > 420);
+
+  // Schedule quantized release for beat at t = 2.0
+  fx.setFreeze(false, { when: 2.0 });
+
+  // Simulate 60 Hz gesture loop + HUD baseline slider tweak while waiting for t = 2.0
+  for (let step = 1; step <= 20; step++) {
+    ctx.setTime(1.6 + step * (1 / 60));
+    if (step === 10) fx.setBaselines({ reverb: 0.25 });
+    fx.setGestureOffsets({ filter: 0.35, reverb: 0.1, species: 0.2, speciesTilt: 0.5, spread: 0, freeze: 0 });
+  }
+
+  // Just before quantized beat (t = 1.98): Freeze MUST still be held active (not clobbered!)
+  assert.equal(fx.getState(1.98).freeze.active, true, 'Freeze must remain active until scheduled quantized beat');
+  assert.ok(fx.nodes.freezeHP.frequency.valueAt(1.98) > 420,
+    `60 Hz setGestureOffsets must not clobber Freeze HPF before beat, got ${fx.nodes.freezeHP.frequency.valueAt(1.98)}`);
+  assert.ok(fx.nodes.dryGain.gain.valueAt(1.98) < 0.55,
+    `60 Hz setGestureOffsets must not restore dryGain before beat, got ${fx.nodes.dryGain.gain.valueAt(1.98)}`);
+
+  // Past quantized beat (t = 2.2): Freeze drops back smoothly and reverb settles to updated baseline+offset
+  ctx.setTime(2.2);
+  assert.equal(fx.getState(2.2).freeze.active, false);
+  assert.ok(fx.nodes.freezeHP.frequency.valueAt(2.2) < 35,
+    `Freeze HPF must slam back cleanly after beat, got ${fx.nodes.freezeHP.frequency.valueAt(2.2)}`);
+  assert.ok(fx.nodes.dryGain.gain.valueAt(2.2) > 0.85,
+    `Dry gain must restore after quantized beat, got ${fx.nodes.dryGain.gain.valueAt(2.2)}`);
+  const revSettled = fx.nodes.reverbSend.gain.valueAt(2.5);
+  assert.ok(Math.abs(revSettled - (0.35 * 0.85 + 0.14 * 0.2)) < 0.05,
+    `Reverb should settle to updated baseline+offset after beat, got ${revSettled}`);
+
+  // Re-engaging Freeze BEFORE scheduled beat cancels stale release automation
+  ctx.setTime(3.0);
+  fx.setBaselines({ filter: 0, reverb: 0, species: 0 });
+  fx.setGestureOffsets({ filter: 0, reverb: 0, species: 0, speciesTilt: 0, spread: 0, freeze: 0 });
+  fx.setFreeze(true);
+  ctx.setTime(3.6);
+  fx.setFreeze(false, { when: 4.0 });
+
+  // Re-engage at t = 3.8 before t = 4.0 fires
+  ctx.setTime(3.8);
+  fx.setFreeze(true);
+
+  // Advance well past stale t = 4.0 -> Freeze MUST still be active!
+  ctx.setTime(4.25);
+  assert.equal(fx.getState(4.25).freeze.active, true);
+  assert.ok(fx.nodes.freezeHP.frequency.valueAt(4.25) > 420,
+    `re-engaging Freeze before beat must cancel stale release, got ${fx.nodes.freezeHP.frequency.valueAt(4.25)}`);
+  assert.ok(fx.nodes.dryGain.gain.valueAt(4.25) < 0.55,
+    `dry gain must remain attenuated past cancelled release, got ${fx.nodes.dryGain.gain.valueAt(4.25)}`);
 });
 
 test('Live Master analyser spectral extraction separates low/mid/high bands dt-independently and Decks syncs Master BPM to SpeciesFX', () => {

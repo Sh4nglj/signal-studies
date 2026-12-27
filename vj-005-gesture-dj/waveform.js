@@ -135,30 +135,12 @@
     return markers;
   }
   function normalizePhasePreservingPos(deckState, rawPos, beatDur) {
+    const BG = resolveBeatgridModule();
+    if (BG && typeof BG.normalizePhasePreservingPos === 'function') {
+      return BG.normalizePhasePreservingPos(deckState, rawPos, beatDur);
+    }
     const duration = Number.isFinite(deckState && deckState.duration) ? deckState.duration : 0;
-    if (duration <= 0) return rawPos;
-    const maxPos = Math.max(0, duration - 0.005);
-    if (rawPos >= 0 && rawPos < maxPos) return rawPos;
-
-    if (deckState && deckState.loop && beatDur > 0) {
-      const beatsInTrack = duration / beatDur;
-      if (Math.abs(beatsInTrack - Math.round(beatsInTrack)) < 0.005) {
-        return ((rawPos % duration) + duration) % duration;
-      }
-    }
-
-    if (beatDur > 0) {
-      let pos = rawPos;
-      if (pos < 0) {
-        pos += Math.ceil(-pos / beatDur) * beatDur;
-      }
-      if (pos >= maxPos) {
-        pos -= Math.ceil((pos - maxPos) / beatDur) * beatDur;
-      }
-      return clamp(pos, 0, maxPos);
-    }
-
-    return clamp(rawPos, 0, maxPos);
+    return duration > 0 ? clamp(rawPos, 0, Math.max(0, duration - 0.005)) : rawPos;
   }
 
   function overviewTimeToX(trackSec, duration, width) {
@@ -210,32 +192,13 @@
   }
 
   function quantizeSeekTarget(targetSec, deckState, opts) {
+    const BG = resolveBeatgridModule();
+    if (BG && typeof BG.quantizeSeekPosition === 'function') {
+      return BG.quantizeSeekPosition(targetSec, deckState, opts);
+    }
     if (!deckState || !Number.isFinite(targetSec)) return 0;
     const duration = Number.isFinite(deckState.duration) && deckState.duration > 0 ? deckState.duration : 0;
-    if (duration <= 0) return Math.max(0, targetSec);
-
-    const o = opts || {};
-    const quantize = o.quantize !== false;
-    const maxPos = Math.max(0, duration - 0.005);
-    const clampedTarget = clamp(targetSec, 0, maxPos);
-    const bpm = Number.isFinite(deckState.bpm) && deckState.bpm > 0
-      ? deckState.bpm
-      : (Number.isFinite(deckState.nativeBpm) && deckState.nativeBpm > 0 ? deckState.nativeBpm : 0);
-    const beatDur = bpm > 0 ? 60 / bpm : 0;
-
-    if (!quantize || beatDur <= 0) return clampedTarget;
-
-    const stepDur = o.barLock ? beatDur * 4 : beatDur;
-    if (deckState.playing) {
-      const curPos = Number.isFinite(deckState.offset)
-        ? deckState.offset
-        : (Number.isFinite(deckState.position) ? deckState.position : 0);
-      const deltaSteps = Math.round((clampedTarget - curPos) / stepDur);
-      return normalizePhasePreservingPos(deckState, curPos + deltaSteps * stepDur, beatDur);
-    }
-    const downbeat = Number.isFinite(deckState.downbeat) ? deckState.downbeat : 0;
-    const deltaSteps = Math.round((clampedTarget - downbeat) / stepDur);
-    return normalizePhasePreservingPos(deckState, downbeat + deltaSteps * stepDur, beatDur);
+    return duration > 0 ? clamp(targetSec, 0, Math.max(0, duration - 0.005)) : Math.max(0, targetSec);
   }
   function computeLayout(width, height) {
     const w = Math.max(0, Number.isFinite(width) ? width : 0);

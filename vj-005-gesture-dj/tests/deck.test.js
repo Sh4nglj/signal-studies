@@ -611,19 +611,21 @@ test('Clear Old fades outgoing air-layer deck smoothly over 2-4 bars, returns to
   assert.equal(clr.deckId, 'A');
   assert.equal(clr.bars, 2);
   assert.ok(Math.abs(clr.fadeDurationSec - 4.0) < 1e-5);
+  assert.ok(clr.fadeStartTime >= 2.0, `expected quantized fadeStartTime >= 2.0, got ${clr.fadeStartTime}`);
   assert.equal(engine.getDeckState('A').fadingOut, true);
   assert.equal(engine.getMixState().fadingOutDeck, 'A');
 
-  // Halfway through 4 s fade (t = 4.0 s): A gain is ~0.5, still playing, Master BPM still locked at 120
-  ctx.setTime(4.0);
-  const midGain = engine.decks.A.gainNode.gain.valueAt(4.0);
+  // Halfway through 4 s fade: A gain is ~0.5, still playing, Master BPM still locked at 120
+  const midT = clr.fadeStartTime + clr.fadeDurationSec * 0.5;
+  ctx.setTime(midT);
+  const midGain = engine.decks.A.gainNode.gain.valueAt(midT);
   assert.ok(Math.abs(midGain - 0.5) < 0.05, `expected smooth midpoint fade ~0.5, got ${midGain}`);
   assert.equal(engine.getDeckState('A').playing, true);
   assert.equal(engine.getMasterState().locked, true);
 
-  // Past fade end (t = 6.02 s): A stops cleanly, stage returns to solo, B begins native BPM glide toward 128 BPM!
-  ctx.setTime(6.02);
-  assert.equal(engine.decks.A.gainNode.gain.valueAt(6.02), 0);
+  // Past fade end: A stops cleanly, stage returns to solo, B begins native BPM glide toward 128 BPM!
+  ctx.setTime(clr.fadeEndTime + 0.02);
+  assert.equal(engine.decks.A.gainNode.gain.valueAt(clr.fadeEndTime + 0.02), 0);
   assert.equal(engine.getDeckState('A').playing, false);
   assert.equal(engine.getDeckState('A').fadingOut, false);
   assert.equal(engine.getDeckState('A').eqMode, 'queued');
@@ -754,7 +756,7 @@ test('advanceMixStage cycles Solo -> Layer In -> Bass Swap -> Clear Old sequenti
   assert.equal(s4.ok, true);
   assert.equal(s4.action, 'clear_old');
   assert.equal(engine.getDeckState('A').fadingOut, true);
-  ctx.advance(s4.fadeDurationSec + 0.05);
+  ctx.setTime(s4.fadeEndTime + 0.05);
   assert.equal(engine.getMixState().stage, 'solo');
   assert.equal(engine.getDeckState('A').playing, false);
   assert.equal(engine.getDeckState('B').playing, true);
@@ -903,4 +905,90 @@ test('Async loadFile onto outgoing air-layer deck keeps Primary uninterrupted, a
   assert.ok(Math.abs(engine.getPlaybackRate('B') - midRate) < 1e-5);
   ctx.advance(2.6);
   assert.ok(Math.abs(engine.getPlaybackRate('B') - 1.0) < 1e-5);
+});
+
+test('Manual Play on secondary deck transitions to layered stage and never deadlocks advanceMixStage', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track B', bpm: 126, downbeat: 0 });
+
+  // Start Deck A solo, then manually press Play on Deck B
+  engine.play('A');
+  ctx.advance(0.25);
+  assert.equal(engine.getMixState().stage, 'solo');
+
+  engine.play('B');
+  assert.equal(engine.getMixState().stage, 'layered', 'manual Play on secondary while primary plays must enter layered stage');
+  assert.equal(engine.getMixState().nextAction, 'bass_swap');
+
+  // Sequential advanceMixStage must proceed straight to Bass Swap (never deadlock with secondary_already_playing!)
+  ctx.advance(0.1);
+  const swapRes = engine.advanceMixStage();
+  assert.equal(swapRes.ok, true);
+  assert.equal(swapRes.action, 'bass_swap');
+  assert.equal(swapRes.to, 'B');
+  assert.equal(engine.getMixState().stage, 'swapped');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getDeckState('A').eqMode, 'air');
+
+  // Following advanceMixStage triggers Clear Old cleanly
+  ctx.advance(0.6);
+  const clrRes = engine.advanceMixStage();
+  assert.equal(clrRes.ok, true);
+  assert.equal(clrRes.action, 'clear_old');
+});
+
+test('Clear Old quantizes fade-out start to next beat/bar boundary by default and supports immediate option', () => {
+  // 1. Default beat-quantized Clear Old triggered mid-beat
+  const ctx1 = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const eng1 = Decks.make(ctx1, { quantize: 'beat' });
+  eng1.loadBuffer('A', ctx1.createBuffer(2, 48000 * 60, 48000), { name: 'A', bpm: 120, downbeat: 0 });
+  eng1.loadBuffer('B', ctx1.createBuffer(2, 48000 * 60, 48000), { name: 'B', bpm: 128, downbeat: 0 });
+  eng1.play('A');
+  ctx1.advance(0.1);
+  eng1.layerIn(); // B starts at t = 0.5 (beat 1)
+  ctx1.setTime(1.1);
+  eng1.bassSwap(); // swaps at t = 1.5
+  ctx1.setTime(2.15); // mid-beat between 2.0 and 2.5
+
+  const qBeat = eng1.clearOld({ bars: 2 });
+  assert.equal(qBeat.ok, true);
+  assert.ok(Math.abs(qBeat.fadeStartTime - 2.5) < 1e-5, `expected beat-quantized start at 2.5 s, got ${qBeat.fadeStartTime}`);
+  assert.ok(Math.abs(qBeat.fadeEndTime - 6.5) < 1e-5, `expected fade end at 6.5 s, got ${qBeat.fadeEndTime}`);
+  // Gain holds at unity before quantized beat boundary, ramps smoothly afterwards
+  assert.ok(Math.abs(eng1.decks.A.gainNode.gain.valueAt(2.45) - 1) < 1e-4, 'outgoing gain must hold until quantized beat');
+  assert.ok(Math.abs(eng1.decks.A.gainNode.gain.valueAt(4.5) - 0.5) < 0.03, 'outgoing gain should hit 0.5 at fade midpoint');
+
+  // 2. Bar-quantized Clear Old triggered mid-bar
+  const ctx2 = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const eng2 = Decks.make(ctx2, { quantize: 'beat' });
+  eng2.loadBuffer('A', ctx2.createBuffer(2, 48000 * 60, 48000), { name: 'A', bpm: 120, downbeat: 0 });
+  eng2.loadBuffer('B', ctx2.createBuffer(2, 48000 * 60, 48000), { name: 'B', bpm: 128, downbeat: 0 });
+  eng2.play('A');
+  ctx2.advance(0.1);
+  eng2.layerIn(); // B starts at 0.5 s (beat 1 of bar 0)
+  ctx2.setTime(1.1);
+  eng2.bassSwap(); // swaps at 1.5 s
+  ctx2.setTime(2.3); // inside bar 1 (2.0..4.0) -> next bar is at 4.0 s
+
+  const qBar = eng2.clearOld({ bars: 2, quantize: 'bar' });
+  assert.equal(qBar.ok, true);
+  assert.ok(Math.abs(qBar.fadeStartTime - 4.0) < 1e-5, `expected bar-quantized start at 4.0 s, got ${qBar.fadeStartTime}`);
+
+  // 3. Explicit { immediate: true } starts fade immediately at currentTime
+  const ctx3 = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const eng3 = Decks.make(ctx3, { quantize: 'beat' });
+  eng3.loadBuffer('A', ctx3.createBuffer(2, 48000 * 60, 48000), { name: 'A', bpm: 120, downbeat: 0 });
+  eng3.loadBuffer('B', ctx3.createBuffer(2, 48000 * 60, 48000), { name: 'B', bpm: 128, downbeat: 0 });
+  eng3.play('A');
+  ctx3.advance(0.1);
+  eng3.layerIn();
+  ctx3.setTime(1.1);
+  eng3.bassSwap();
+  ctx3.setTime(2.15);
+
+  const imm = eng3.clearOld({ bars: 2, immediate: true });
+  assert.equal(imm.ok, true);
+  assert.ok(Math.abs(imm.fadeStartTime - 2.15) < 1e-5, `expected immediate fadeStartTime at 2.15 s, got ${imm.fadeStartTime}`);
 });

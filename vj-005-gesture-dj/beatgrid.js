@@ -447,9 +447,12 @@
 
     let coarseBpm = clamp((envRate * 60) / refinedLag, minBpm, maxBpm);
 
-    // Octave check via epoch folding (immune to integer-lag quantization):
-    // If 2x BPM is in range and its folded peak is nearly as strong as 1x (>= 0.78),
-    // then every half-beat carries a full beat impulse -> true tempo is 2x BPM.
+    // Octave & 3:2 / 4:3 harmonic verification via epoch folding (immune to integer-lag
+    // quantization across 44.1 / 48 kHz sample rates):
+    // 1. If 2x BPM is in range and its folded peak is nearly as strong as 1x (>= 0.78),
+    //    then every half-beat carries a full beat impulse -> true tempo is 2x BPM.
+    // 2. If a 3/4 or 3/2 harmonic ratio yields a substantially stronger folded beat peak
+    //    (>= 1.25x), reject the spurious dotted-note harmonic and snap to the fundamental.
     const numBins = 64;
     if (coarseBpm * 2 <= maxBpm) {
       const baseFold = foldScore(env, wStart, wLen, (envRate * 60) / coarseBpm, numBins);
@@ -457,6 +460,21 @@
       if (baseFold.peak > 0 && dblFold.peak >= baseFold.peak * 0.78) {
         coarseBpm *= 2;
       }
+    }
+    {
+      const baseFold = foldScore(env, wStart, wLen, (envRate * 60) / coarseBpm, numBins);
+      let bestHarmonicBpm = coarseBpm;
+      let bestHarmonicPeak = baseFold.peak * 1.25;
+      for (const ratio of [0.75, 1.5]) {
+        const cand = coarseBpm * ratio;
+        if (cand < minBpm || cand > maxBpm) continue;
+        const candFold = foldScore(env, wStart, wLen, (envRate * 60) / cand, numBins);
+        if (candFold.peak > bestHarmonicPeak) {
+          bestHarmonicPeak = candFold.peak;
+          bestHarmonicBpm = cand;
+        }
+      }
+      coarseBpm = bestHarmonicBpm;
     }
 
     // Fine fractional BPM scan via epoch folding (±2.5 BPM in 0.05 BPM steps)

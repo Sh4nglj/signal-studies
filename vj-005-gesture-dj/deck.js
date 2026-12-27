@@ -272,6 +272,12 @@
       }
     }
 
+    function syncFxTailHygiene(atTime) {
+      if (!fx || typeof fx.setTailsDamped !== 'function') return;
+      const anyPlaying = decks.A.playing || decks.B.playing;
+      fx.setTailsDamped(muted || !anyPlaying, atTime !== undefined ? { when: atTime } : undefined);
+    }
+
     function notifyMix() {
       syncFxTempo();
       if (onMixChange) onMixChange(getMixState());
@@ -487,6 +493,18 @@
       // Keep Master BPM strictly locked across both concurrently playing decks
       if (lockedMasterBpm === null) {
         lockMasterAt(now);
+      }
+
+      // If incoming deck was fading out from a prior Clear Old, rescue it cleanly
+      if (newPrimary.fadingOut) {
+        newPrimary.fadingOut = false;
+        newPrimary.fadeEndTime = null;
+        const targetGain = newPrimary.deckMuted ? 0 : 1;
+        try {
+          hold(newPrimary.gainNode.gain, now);
+          rampTo(newPrimary.gainNode.gain, targetGain, now + SWAP_RAMP_SEC);
+        } catch (_) {}
+        crossfadeRestartDeck(newPrimary, computePosition(newPrimary, now), now);
       }
 
       // Smooth, click-free filter handoff at quantized `when`
@@ -873,6 +891,16 @@
         if (focusedDeckId === prevPri && prevPri !== other.id) {
           focusedDeckId = other.id;
         }
+        if (other.fadingOut) {
+          other.fadingOut = false;
+          other.fadeEndTime = null;
+          const targetGain = other.deckMuted ? 0 : 1;
+          try {
+            hold(other.gainNode.gain, now);
+            rampTo(other.gainNode.gain, targetGain, now + SWAP_RAMP_SEC);
+          } catch (_) {}
+          crossfadeRestartDeck(other, computePosition(other, now), now);
+        }
         if (other.eqMode !== 'full' || other.targetFilterHz !== EQ_FULL_HZ) {
           scheduleFilterRamp(other, EQ_FULL_HZ, now, SWAP_RAMP_SEC);
           other.eqMode = 'full';
@@ -885,6 +913,7 @@
       } else {
         masterDeckId = null;
         lockedMasterBpm = null;
+        syncFxTailHygiene(now);
         notifyMix();
       }
     }
@@ -1029,6 +1058,17 @@
       deck.fadeEndTime = null;
       deck.pendingStartAt = null;
       deck.eqMode = 'queued';
+      deck.targetFilterHz = EQ_FULL_HZ;
+      if (deck.filterNode && deck.filterNode.frequency) {
+        const fp = deck.filterNode.frequency;
+        const resetAt = wasPlaying ? now + REPLACE_FADE_SEC + 0.005 : now;
+        hold(fp, now);
+        if (typeof fp.setValueAtTime === 'function') {
+          fp.setValueAtTime(EQ_FULL_HZ, resetAt);
+        } else {
+          fp.value = EQ_FULL_HZ;
+        }
+      }
       deck.loadGen++;
       deck.buffer = buffer || null;
       deck.name = m.name || (buffer ? 'Untitled Track' : '');
@@ -1061,6 +1101,8 @@
 
       if (wasPlaying) {
         handleDeckStopped(deck, now);
+      } else {
+        notifyMix();
       }
       notify(deck);
       return snapshotDeck(deck);
@@ -1150,6 +1192,8 @@
           deck.loading = false;
           deck.analyzing = false;
           notify(deck);
+        } else if (err && typeof err === 'object') {
+          err.stale = true;
         }
         throw err;
       }
@@ -1302,6 +1346,7 @@
       attachOnEnded(deck, src);
 
       src.start(startAt, startOffset);
+      syncFxTailHygiene(now);
       notifyAll();
       return true;
     }
@@ -1563,6 +1608,7 @@
     function setMuted(m) {
       muted = !!m;
       applyMasterGain();
+      syncFxTailHygiene(ctx.currentTime);
     }
 
     return {

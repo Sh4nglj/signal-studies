@@ -273,3 +273,23 @@ test('Beatgrid.beatInfoAt reports exact beat index, bar position, phase, and nex
   assert.ok(Math.abs(pre.nextBeatTrackTime - 0.1) < 1e-6);
   assert.ok(Math.abs(pre.nextBarTrackTime - 0.1) < 1e-6);
 });
+
+test('Beatgrid.normalizePhasePreservingPos and quantizeSeekPosition keep preview and commit seek math identical', () => {
+  // Exact-beat looping track wraps modulo duration preserving phase
+  const loopDeck = { duration: 16.0, loop: true, bpm: 120, downbeat: 0.1, playing: true, offset: 2.35 };
+  assert.ok(Math.abs(Beatgrid.normalizePhasePreservingPos(loopDeck, -1.65, 0.5) - 14.35) < 1e-6);
+  assert.ok(Math.abs(Beatgrid.normalizePhasePreservingPos(loopDeck, 17.35, 0.5) - 1.35) < 1e-6);
+
+  // Non-integer-beat track shifts by integer beats to preserve exact phase inside [0, duration)
+  const oddDeck = { duration: 15.3, loop: true, bpm: 120, downbeat: 0.1, playing: false, offset: 0 };
+  const wrappedNeg = Beatgrid.normalizePhasePreservingPos(oddDeck, -0.75, 0.5);
+  assert.ok(Math.abs(wrappedNeg - 0.25) < 1e-6);
+
+  // Quantized seek while playing snaps in integer beats relative to currentPosition
+  const qPlay = Beatgrid.quantizeSeekPosition(7.12, loopDeck, { currentPosition: 2.35 });
+  assert.ok(Math.abs((qPlay - 2.35) % 0.5) < 1e-6 || Math.abs(((qPlay - 2.35) % 0.5) - 0.5) < 1e-6);
+
+  // Quantized seek while queued snaps to beatgrid downbeat
+  const qCue = Beatgrid.quantizeSeekPosition(5.22, oddDeck);
+  assert.ok(Math.abs(qCue - 5.1) < 1e-6);
+});

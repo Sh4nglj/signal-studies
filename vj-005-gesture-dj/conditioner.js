@@ -26,6 +26,7 @@
   const REVERB_TOP_Y = 0.16;
   const REVERB_BOTTOM_Y = 0.80;
   const FACING_DEADBAND = 0.18;
+  const SPECIES_PALM_MIN = 0.15;
 
   // Fist validation, exit-velocity & Double-Fist Pop constants
   const SINGLE_FIST_MAX_SPEED = 0.85;
@@ -140,7 +141,13 @@
     return clamp((REVERB_BOTTOM_Y - y) / (REVERB_BOTTOM_Y - REVERB_TOP_Y), 0, 1);
   }
 
-  function mapLeftSpeciesFacing(facing) {
+  function mapLeftSpeciesIntensity(facing) {
+    const f = clamp(facing, -1, 1);
+    // +1 palm -> 0.15 (light/crisp), 0 neutral -> 0.575, -1 back of hand -> 1.0 (deep/intense)
+    return SPECIES_PALM_MIN + (1 - SPECIES_PALM_MIN) * ((1 - f) * 0.5);
+  }
+
+  function mapLeftSpeciesTilt(facing) {
     return applyDeadband(clamp(facing, -1, 1), FACING_DEADBAND, 1.2);
   }
 
@@ -172,10 +179,11 @@
     let postPopCooldown = 0;
 
     const state = {
-      offsets: { filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 },
+      offsets: { filter: 0, reverb: 0, species: 0, speciesTilt: 0, spread: 0, freeze: 0 },
       filter: 0,
       reverb: 0,
       species: 0,
+      speciesTilt: 0,
       spread: 0,
       freeze: 0,
       jumpPreview: 0,
@@ -243,11 +251,13 @@
       state.offsets.filter = 0;
       state.offsets.reverb = 0;
       state.offsets.species = 0;
+      state.offsets.speciesTilt = 0;
       state.offsets.spread = 0;
       state.offsets.freeze = 0;
       state.filter = 0;
       state.reverb = 0;
       state.species = 0;
+      state.speciesTilt = 0;
       state.spread = 0;
       state.freeze = 0;
       state.jumpPreview = 0;
@@ -628,14 +638,17 @@
       const reverbTau = leftHand ? ACTIVE_REVERB_TAU : springTau;
       state.offsets.reverb = clamp(smoothTowards(state.offsets.reverb, reverbTarget, dt, reverbTau), 0, 1);
 
-      const speciesTarget = leftHand ? mapLeftSpeciesFacing(leftHand.facing) : 0;
+      const speciesTarget = leftHand ? mapLeftSpeciesIntensity(leftHand.facing) : 0;
+      const speciesTiltTarget = leftHand ? mapLeftSpeciesTilt(leftHand.facing) : 0;
       const speciesTau = leftHand ? ACTIVE_SPECIES_TAU : springTau;
-      state.offsets.species = clamp(smoothTowards(state.offsets.species, speciesTarget, dt, speciesTau), -1, 1);
+      state.offsets.species = clamp(smoothTowards(state.offsets.species, speciesTarget, dt, speciesTau), 0, 1);
+      state.offsets.speciesTilt = clamp(smoothTowards(state.offsets.speciesTilt, speciesTiltTarget, dt, speciesTau), -1, 1);
 
       // Mirror convenience top-level aliases
       state.filter = state.offsets.filter;
       state.reverb = state.offsets.reverb;
       state.species = state.offsets.species;
+      state.speciesTilt = state.offsets.speciesTilt;
       state.spread = state.offsets.spread;
       state.freeze = state.offsets.freeze;
 

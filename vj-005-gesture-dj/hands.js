@@ -108,7 +108,7 @@
       } else { x.fillStyle = neg ? '#dcdcdc' : '#1a1a1a'; x.fillRect(0, 0, W, Hh); }
       const cut = H.aspect > 4 / 3 ? (H.aspect - 4 / 3) / 2 : 0, sy = H.aspect < 4 / 3 ? H.aspect * .75 : 1, P = (h, i) => [(h.p[i * 2] - cut) / (Math.min(H.aspect, 4 / 3)) * W, ((h.p[i * 2 + 1] - .5) / sy + .5) * Hh];
       const paper = neg ? '#ececec' : '#090909', stroke = (w, c) => { x.lineWidth = w * k / 2; x.strokeStyle = c; x.stroke(); }; x.lineCap = 'round';
-      H.list.forEach((h, n) => { x.beginPath(); LINES.forEach(([a, b]) => { const A = P(h, a), B = P(h, b); x.moveTo(A[0], A[1]); x.lineTo(B[0], B[1]); }); x.globalAlpha = .55; stroke(1, ink); x.globalAlpha = 1; if (n === H.list.length - 1) { const A = P(h, 4), B = P(h, 8); x.beginPath(); x.moveTo(A[0], A[1]); x.lineTo(B[0], B[1]); stroke(8, paper); stroke(4, ink); [A, B].forEach(q => { x.beginPath(); x.arc(q[0], q[1], 3.2 * k / 2 * 1.4, 0, 7); x.fillStyle = paper; x.fill(); stroke(2.4, ink); }); } });
+      H.list.forEach(h => { x.beginPath(); LINES.forEach(([a, b]) => { const A = P(h, a), B = P(h, b); x.moveTo(A[0], A[1]); x.lineTo(B[0], B[1]); }); x.globalAlpha = .55; stroke(1, ink); x.globalAlpha = 1; if (h.side === 'Right') { const A = P(h, 4), B = P(h, 8); x.beginPath(); x.moveTo(A[0], A[1]); x.lineTo(B[0], B[1]); stroke(8, paper); stroke(4, ink); [A, B].forEach(q => { x.beginPath(); x.arc(q[0], q[1], 3.2 * k / 2 * 1.4, 0, 7); x.fillStyle = paper; x.fill(); stroke(2.4, ink); }); } });
       if (H.list.length > 1) { const A = P(H.list[0], 9), B = P(H.list[1], 9); x.beginPath(); x.setLineDash([3 * k / 2, 5 * k / 2]); x.moveTo(A[0], A[1]); x.lineTo(B[0], B[1]); stroke(1.4, ink); x.setLineDash([]); }
     };
 

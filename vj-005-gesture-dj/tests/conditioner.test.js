@@ -50,7 +50,8 @@ test('Handedness dispatch stays bound to Left/Right across horizontal hand cross
   assert.equal(out.right.present, true);
   assert.equal(out.twoHands, true);
   assert.ok(out.offsets.reverb > 0.75, `expected high reverb from raised Left hand, got ${out.offsets.reverb}`);
-  assert.ok(out.offsets.species > 0.65, `expected positive species from Left palm, got ${out.offsets.species}`);
+  assert.ok(out.offsets.species > 0.08 && out.offsets.species < 0.30, `expected light species intensity from Left palm, got ${out.offsets.species}`);
+  assert.ok(out.offsets.speciesTilt > 0.65, `expected crisp positive speciesTilt from Left palm, got ${out.offsets.speciesTilt}`);
   assert.ok(out.offsets.filter < -0.60, `expected negative LPF filter from lowered Right hand, got ${out.offsets.filter}`);
 
   // Smoothly cross hands across x=0.50 over 45 frames (0.75s): Left moves to x=0.75, Right moves to x=0.25
@@ -74,7 +75,8 @@ test('Handedness dispatch stays bound to Left/Right across horizontal hand cross
 
   // Despite reversed screen order, Left still drives reverb/species and Right still drives filter
   assert.ok(out.offsets.reverb > 0.75, `expected reverb to remain bound to Left after crossing, got ${out.offsets.reverb}`);
-  assert.ok(out.offsets.species > 0.65, `expected species to remain bound to Left after crossing, got ${out.offsets.species}`);
+  assert.ok(out.offsets.species > 0.08 && out.offsets.species < 0.30, `expected species to remain bound to Left palm after crossing, got ${out.offsets.species}`);
+  assert.ok(out.offsets.speciesTilt > 0.65, `expected speciesTilt to remain bound to Left palm after crossing, got ${out.offsets.speciesTilt}`);
   assert.ok(out.offsets.filter < -0.60, `expected filter to remain bound to Right after crossing, got ${out.offsets.filter}`);
 
   // Move crossed Left hand down to dry (y=0.82) and flip back-of-hand (palm=-1); Right stays low
@@ -84,7 +86,8 @@ test('Handedness dispatch stays bound to Left/Right across horizontal hand cross
   ]);
 
   assert.ok(out.offsets.reverb < 0.08, `expected Left lowering while crossed to dry reverb, got ${out.offsets.reverb}`);
-  assert.ok(out.offsets.species < -0.60, `expected Left back-of-hand while crossed to drive negative species, got ${out.offsets.species}`);
+  assert.ok(out.offsets.species > 0.80, `expected Left back-of-hand while crossed to drive intense species > 0.80, got ${out.offsets.species}`);
+  assert.ok(out.offsets.speciesTilt < -0.60, `expected Left back-of-hand while crossed to drive deep negative speciesTilt, got ${out.offsets.speciesTilt}`);
   assert.ok(out.offsets.filter < -0.60, `expected Right filter to stay independent of Left motion, got ${out.offsets.filter}`);
 });
 
@@ -137,12 +140,13 @@ test('Left-only single-hand play maps vertical y to Reverb wet send and palm/bac
   assert.equal(out.right.present, false);
   assert.equal(out.twoHands, false);
   assert.ok(out.offsets.reverb > 0.80, `expected raised Left hand reverb > 0.80, got ${out.offsets.reverb}`);
-  assert.ok(out.offsets.species > 0.70, `expected palm-facing species > 0.70, got ${out.offsets.species}`);
+  assert.ok(out.offsets.species >= 0.10 && out.offsets.species <= 0.25, `expected palm-facing light species near 0.15, got ${out.offsets.species}`);
+  assert.ok(out.offsets.speciesTilt > 0.70, `expected palm-facing crisp speciesTilt > 0.70, got ${out.offsets.speciesTilt}`);
   assert.equal(out.offsets.filter, 0, 'Left hand must not affect Right filter');
   assert.equal(out.jumpPreview, 0);
   assert.equal(out.jumpCommit, 0);
 
-  // Flip Left hand from palm (+1) to back (-1) and verify continuous transition with no cliff
+  // Flip Left hand from palm (+1) to back (-1) and verify continuous monotonic increase with no cliff
   let maxStepDelta = 0;
   let prevSpecies = out.offsets.species;
   for (let i = 0; i < 45; i++) {
@@ -154,9 +158,58 @@ test('Left-only single-hand play maps vertical y to Reverb wet send and palm/bac
     prevSpecies = out.offsets.species;
   }
   assert.ok(maxStepDelta < 0.25, `expected smooth continuous species transition across neutral, max per-frame jump was ${maxStepDelta}`);
-  assert.ok(out.offsets.species < -0.70, `expected back-of-hand species < -0.70, got ${out.offsets.species}`);
+  assert.ok(out.offsets.species > 0.85, `expected back-of-hand deep/intense species > 0.85, got ${out.offsets.species}`);
+  assert.ok(out.offsets.speciesTilt < -0.70, `expected back-of-hand deep speciesTilt < -0.70, got ${out.offsets.speciesTilt}`);
   assert.ok(out.offsets.reverb < 0.08, `expected lowered Left hand reverb < 0.08, got ${out.offsets.reverb}`);
   assert.equal(out.offsets.filter, 0);
+});
+
+test('Left-hand facing maps palm to light/crisp and back-of-hand to deep/intense without cancelling positive HUD Species FX baselines', () => {
+  const fakeCtx = createFakeAudioContext();
+  const fx = SpeciesFX.make(fakeCtx, { species: 1, bpm: 124 }); // Corona
+  const { stepFrames } = createHarness();
+
+  // (a) With baseline 0: palm (+1) -> light/crisp vs back (-1) -> deep/intense
+  const palmOut = stepFrames(40, () => [
+    makeHandFrame({ x: 0.30, y: 0.55, side: 'Left', open: 1, gap: 0.8, palm: 1 }),
+  ]);
+  fx.setGestureOffsets(palmOut.offsets);
+  fakeCtx.advance(0.4);
+  const palmFx = fx.getState();
+
+  const backOut = stepFrames(45, () => [
+    makeHandFrame({ x: 0.30, y: 0.55, side: 'Left', open: 1, gap: 0.8, palm: -1 }),
+  ]);
+  fx.setGestureOffsets(backOut.offsets);
+  fakeCtx.advance(0.4);
+  const backFx = fx.getState();
+
+  assert.ok(palmOut.offsets.species < 0.25 && palmOut.offsets.species > 0.08, `palm intensity should be light (~0.15), got ${palmOut.offsets.species}`);
+  assert.ok(backOut.offsets.species > 0.85, `back-of-hand intensity should be deep/intense (~1.0), got ${backOut.offsets.species}`);
+  assert.ok(backFx.wetLevels.saturation > palmFx.wetLevels.saturation * 2.5,
+    `back-of-hand must drive far deeper coloration than palm: back=${backFx.wetLevels.saturation}, palm=${palmFx.wetLevels.saturation}`);
+  assert.ok(
+    fx.nodes.coronaToneLP.frequency.valueAt(fakeCtx.currentTime) < 3000,
+    'back-of-hand should tilt Corona tone darker/deeper'
+  );
+
+  // (b) With high positive HUD baseline 0.8: back-of-hand must stack to high intensity (NEVER cancel to 0!)
+  fx.setBaselines({ species: 0.8 });
+  fx.setGestureOffsets(backOut.offsets);
+  fakeCtx.advance(0.4);
+  const stackedFx = fx.getState();
+  assert.ok(stackedFx.effective.species >= 0.95, `back-of-hand + 0.8 baseline must stack high, got ${stackedFx.effective.species}`);
+  assert.ok(stackedFx.wetLevels.saturation > 0.55, `stacked saturation must stay high, got ${stackedFx.wetLevels.saturation}`);
+
+  // (c) Removing Left hand springs offsets smoothly back to 0, restoring exact HUD baseline 0.8
+  const goneOut = stepFrames(80, () => [], 1 / 60);
+  fx.setGestureOffsets(goneOut.offsets);
+  fakeCtx.advance(0.5);
+  assert.equal(goneOut.offsets.species, 0);
+  assert.equal(goneOut.offsets.speciesTilt, 0);
+  const restoredFx = fx.getState();
+  assert.ok(Math.abs(restoredFx.effective.species - 0.8) < 1e-6, `expected exact baseline 0.8 restored, got ${restoredFx.effective.species}`);
+  assert.equal(restoredFx.effective.speciesTilt, 0);
 });
 
 test('Unpinched Right Hand horizontal motion never emits Beat Jump preview or commit', () => {
@@ -434,9 +487,9 @@ test('Hand-leave smoothly springs gesture offsets to neutral over ~0.6s dt-indep
 
   const { stepFrames } = createHarness();
 
-  // Drive both hands to strong offsets (raised wide open)
+  // Drive both hands to strong offsets (raised wide open, Left back-of-hand for intense species)
   let out = stepFrames(40, () => [
-    makeHandFrame({ x: 0.14, y: 0.18, side: 'Left', open: 1, gap: 0.8, palm: 1 }),
+    makeHandFrame({ x: 0.14, y: 0.18, side: 'Left', open: 1, gap: 0.8, palm: -1 }),
     makeHandFrame({ x: 0.86, y: 0.18, side: 'Right', open: 1, gap: 0.8, palm: 1 }),
   ]);
   fx.setGestureOffsets(out.offsets);
@@ -614,4 +667,59 @@ test('End-to-end seam: Conditioner drives Decks.beatJump, Decks.advanceMixStage,
   }
   assert.ok(advRes && advRes.ok && advRes.action === 'layer_in', 'first Double-Fist Pop advances Solo -> Layer In');
   assert.equal(decks.getMixState().stage, 'layered');
+});
+
+test('Corner hand monitor draws thumb-index pinch bar strictly on Right Hand across crossings and omits it for Left-only', () => {
+  function makeMockCanvas(width = 170, height = 128) {
+    const arcs = [];
+    const ctx2d = {
+      fillStyle: '',
+      strokeStyle: '',
+      lineWidth: 1,
+      lineCap: 'butt',
+      globalAlpha: 1,
+      imageSmoothingEnabled: true,
+      fillRect() {},
+      beginPath() {},
+      moveTo() {},
+      lineTo() {},
+      stroke() {},
+      fill() {},
+      setLineDash() {},
+      arc(cx, cy, r) { arcs.push({ cx, cy, r }); },
+    };
+    return {
+      width,
+      height,
+      arcs,
+      getContext() { return ctx2d; },
+    };
+  }
+
+  // 1. Crossed hands: Right on left side (x=0.22), Left on right side (x=0.78)
+  const { hands, stepFrames } = createHarness();
+  stepFrames(20, () => [
+    makeHandFrame({ x: 0.78, y: 0.45, side: 'Left', open: 1, gap: 0.8 }),
+    makeHandFrame({ x: 0.22, y: 0.45, side: 'Right', open: 1, gap: 0.4 }),
+  ]);
+  assert.equal(hands.list.length, 2);
+  assert.equal(hands.list[0].side, 'Right');
+  assert.equal(hands.list[1].side, 'Left');
+
+  const canvasCrossed = makeMockCanvas(170, 128);
+  hands.monitor(canvasCrossed, 1000, false);
+  assert.equal(canvasCrossed.arcs.length, 2, 'expected 2 pinch tip markers drawn for the Right hand');
+  for (const a of canvasCrossed.arcs) {
+    assert.ok(a.cx < canvasCrossed.width * 0.5,
+      `pinch bar must stay on Right hand (left half x=${a.cx}), never jump onto crossed Left hand`);
+  }
+
+  // 2. Left-only hand: no pinch bar should be drawn
+  const hLeftOnly = createHarness();
+  hLeftOnly.stepFrames(20, () => [
+    makeHandFrame({ x: 0.72, y: 0.45, side: 'Left', open: 1, gap: 0.4 }),
+  ]);
+  const canvasLeft = makeMockCanvas(170, 128);
+  hLeftOnly.hands.monitor(canvasLeft, 1000, false);
+  assert.equal(canvasLeft.arcs.length, 0, 'Left-only hand must not draw Right-hand pinch bar');
 });

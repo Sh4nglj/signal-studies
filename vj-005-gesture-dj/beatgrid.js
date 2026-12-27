@@ -718,6 +718,64 @@
     };
   }
 
+  function normalizePhasePreservingPos(deckLike, rawPos, beatDur) {
+    const duration = Number.isFinite(deckLike && deckLike.duration) ? deckLike.duration : 0;
+    if (duration <= 0) return Number.isFinite(rawPos) ? rawPos : 0;
+    const maxPos = Math.max(0, duration - 0.005);
+    if (rawPos >= 0 && rawPos < maxPos) return rawPos;
+
+    if (deckLike && deckLike.loop && beatDur > 0) {
+      const beatsInTrack = duration / beatDur;
+      if (Math.abs(beatsInTrack - Math.round(beatsInTrack)) < 0.005) {
+        return ((rawPos % duration) + duration) % duration;
+      }
+    }
+
+    if (beatDur > 0) {
+      let pos = rawPos;
+      if (pos < 0) {
+        pos += Math.ceil(-pos / beatDur) * beatDur;
+      }
+      if (pos >= maxPos) {
+        pos -= Math.ceil((pos - maxPos) / beatDur) * beatDur;
+      }
+      return clamp(pos, 0, maxPos);
+    }
+
+    return clamp(rawPos, 0, maxPos);
+  }
+
+  function quantizeSeekPosition(targetSec, deckLike, opts) {
+    if (!deckLike || !Number.isFinite(targetSec)) return 0;
+    const duration = Number.isFinite(deckLike.duration) && deckLike.duration > 0 ? deckLike.duration : 0;
+    if (duration <= 0) return Math.max(0, targetSec);
+
+    const o = opts || {};
+    const quantize = o.quantize !== false;
+    const maxPos = Math.max(0, duration - 0.005);
+    const clampedTarget = clamp(targetSec, 0, maxPos);
+    const bpm = Number.isFinite(deckLike.bpm) && deckLike.bpm > 0
+      ? deckLike.bpm
+      : (Number.isFinite(deckLike.nativeBpm) && deckLike.nativeBpm > 0 ? deckLike.nativeBpm : 0);
+    const beatDur = bpm > 0 ? 60 / bpm : 0;
+
+    if (!quantize || beatDur <= 0) return clampedTarget;
+
+    const stepDur = o.barLock ? beatDur * 4 : beatDur;
+    if (deckLike.playing) {
+      const curPos = Number.isFinite(o.currentPosition)
+        ? o.currentPosition
+        : (Number.isFinite(deckLike.offset)
+          ? deckLike.offset
+          : (Number.isFinite(deckLike.position) ? deckLike.position : 0));
+      const deltaSteps = Math.round((clampedTarget - curPos) / stepDur);
+      return normalizePhasePreservingPos(deckLike, curPos + deltaSteps * stepDur, beatDur);
+    }
+    const downbeat = Number.isFinite(deckLike.downbeat) ? deckLike.downbeat : 0;
+    const deltaSteps = Math.round((clampedTarget - downbeat) / stepDur);
+    return normalizePhasePreservingPos(deckLike, downbeat + deltaSteps * stepDur, beatDur);
+  }
+
   const api = {
     MIN_BPM,
     MAX_BPM,
@@ -733,6 +791,8 @@
     analyzeBufferAsync,
     tapTempoFromTimes,
     beatInfoAt,
+    normalizePhasePreservingPos,
+    quantizeSeekPosition,
     selectPyramidLevel,
   };
 

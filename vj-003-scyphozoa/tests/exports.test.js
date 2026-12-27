@@ -9,11 +9,14 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '..');
 
 const MODULES = [
-  { file: 'hands.js', globalName: 'Hands', keys: ['make'] },
-  { file: 'ride.js', globalName: 'Ride', keys: ['make'] },
-  { file: 'sound.js', globalName: 'Sound', keys: ['make', 'MIX'] },
-  { file: 'lesson.js', globalName: 'Lesson', keys: ['make'] },
-  { file: 'gel.js', globalName: 'Gel', keys: ['make'] },
+  { file: 'hands.js', globalName: 'Hands', keys: ['make'], fnKeys: ['make'] },
+  { file: 'ride.js', globalName: 'Ride', keys: ['make'], fnKeys: ['make'] },
+  { file: 'sound.js', globalName: 'Sound', keys: ['make', 'MIX', 'SPECIES', 'onset', 'transport'], fnKeys: ['make', 'onset', 'transport'] },
+  { file: 'lesson.js', globalName: 'Lesson', keys: ['make'], fnKeys: ['make'] },
+  { file: 'gel.js', globalName: 'Gel', keys: ['make'], fnKeys: ['make'] },
+  { file: 'fields.js', globalName: 'Fields', keys: ['traced', 'EXT', 'SEG', 'rng', 'net', 'evict', 'bakeAsync', 'draw'], fnKeys: ['traced', 'rng', 'net', 'evict', 'bakeAsync'] },
+  { file: 'body.js', globalName: 'Jelly', keys: ['start', 'morph', 'mixN', 'NP', 'ND', 'RIM'], fnKeys: ['start', 'morph', 'mixN'] },
+  { file: 'screen.js', globalName: 'Stage', keys: ['start', 'TINT', 'tintAt', 'spectrum'], fnKeys: ['start', 'tintAt', 'spectrum'] },
 ];
 
 test('Dual-export modules attach identically to browser window globals with no CommonJS runtime', () => {
@@ -45,7 +48,9 @@ test('Dual-export modules attach identically to browser window globals with no C
     for (const key of mod.keys) {
       assert.ok(key in attached, `expected window.${mod.globalName}.${key}`);
     }
-    assert.equal(typeof attached.make, 'function', `expected window.${mod.globalName}.make to be a function`);
+    for (const fnKey of mod.fnKeys) {
+      assert.equal(typeof attached[fnKey], 'function', `expected window.${mod.globalName}.${fnKey} to be a function`);
+    }
   }
 });
 
@@ -56,6 +61,8 @@ test('Dual-export modules expose matching CommonJS exports in Node', () => {
     for (const key of mod.keys) {
       assert.ok(key in exported, `expected ${mod.file} export.${key}`);
     }
-    assert.equal(typeof exported.make, 'function', `expected ${mod.file} export.make to be a function`);
+    for (const fnKey of mod.fnKeys) {
+      assert.equal(typeof exported[fnKey], 'function', `expected ${mod.file} export.${fnKey} to be a function`);
+    }
   }
 });

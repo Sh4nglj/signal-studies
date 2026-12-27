@@ -32,7 +32,7 @@ function boot() {
 
   const now = { look: 0, body: 0, neg: 1 }, knob = { force: .5, colour: 0, echo: .5, blur: .18, grain: .5, ascii: .30, glitch: .5 }, play = { force: .5, colour: 0, level: 1, apart: 0, tilt: 0, on: 0 };
   const v = { surf: 0, rays: 0, rings: 0, dots: 0, web: 0, limbs: 0, veil: 0, water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1, sq: .7, lag: .5, tail: .6, trail: .3, glow: .3, gloss: .2, flow: .4, lay: 1, twist: 0, dark: 0, calm: 0 };
-  const env = { kick: 0, tick: 0, hum: 0, chord: 0, hat: 0, burst: 0 }, lamps = new Float32Array(64), panel = new Float32Array(64).fill(.85), tr = Sound.transport(), morph = Jelly.morph(0), spec = Stage.spectrum(); let quant = true, pressed = false, shut = false, sea = { z: 0, hov: 0, wait: 0 }, deep = 0, hover = 0, slowly = 0, T = 0, flowT = 0, humPhase = 0, run = true, live = false, slot = 0, slotT = 0, pulses = [], drops = [], ring = [0, 0, 0, 0], held = false, black = false, growT = 0, breath = 1.2, lastSqueeze = -9, half = 0, boltAt = -9, boltA = 0, boltSeen = -1, tilt = [0, 0], tiltTo = [0, 0], lastFlicks = 0, prevHandX = .5, prevHandY = .5, hadHand = false, rippleCd = 0, shown = null;
+  const env = { kick: 0, tick: 0, hum: 0, chord: 0, hat: 0, burst: 0 }, lamps = new Float32Array(64), panel = new Float32Array(64).fill(.85), tr = Sound.transport(), morph = Jelly.morph(0), spec = Stage.spectrum(); let quant = true, pressed = false, shut = false, sea = { z: 0, hov: 0, wait: 0 }, deep = 0, hover = 0, slowly = 0, T = 0, flowT = 0, humPhase = 0, run = true, live = false, slot = 0, slotT = 0, pulses = [], drops = [], ring = [0, 0, 0, 0], held = false, black = false, growT = 0, breath = 1.2, lastSqueeze = -9, half = 0, boltAt = -9, boltA = 0, boltSeen = -1, tilt = [0, 0], tiltTo = [0, 0], prevHandX = .5, prevHandY = .5, hadHand = false, rippleCd = 0, shown = null;
 
   /* ---- one contraction. It starts at one point, runs both ways round the rim, and the body answers again only once it is round ---- */
   const beat = q => { if (q <= 0) return 0; if (q < .20) { const x = q / .20; return x * x * (3 - 2 * x); } if (q < .52) { const x = (q - .20) / .32; return 1 - x * x * (3 - 2 * x); } return 0; };
@@ -49,7 +49,7 @@ function boot() {
     const own = !!(S && run && ext.from), audio = !!(S && run && !ext.from && ctx.state === 'running'), at = audio ? S.change(LOOK[l].sound, quant ? grid || 4 : 1, .13) : T + (own ? .9 : .13); if (S && !audio) S.mode = S.want = LOOK[l].sound;
     wait = { at, audio, own, from: T + .06, limit: T + Math.max(0, audio ? at - heard() : 1) + .6, beat: own ? ext.beat : S ? S.sixteenth * 4 : .47 }; mark();
   }
-  // 39 pictures in a shuffled bag: every one comes up once before any comes back, and neither the look nor the animal repeats
+  // 39 Reading/Species pairs in a shuffled bag: every pair comes up once before any returns, and neither the Reading nor the Species repeats
   function another() {
     if (!bag.length) { for (let l = 0; l < LOOK.length; l++) for (let b = 0; b < 6; b++) if (LOOK[l].trace ? b === 2 : LOOK[l].name === 'metal' ? b === 0 || b === 2 : true) bag.push([l, b]); for (let i = bag.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0, c = bag[i]; bag[i] = bag[j]; bag[j] = c; } }
     let i = bag.findIndex(p => p[0] !== goal.look && p[1] !== goal.body); if (i < 0) i = 0; const p = bag.splice(i, 1)[0]; named = T; go(p[0], p[1], deep > .2 ? 8 : 4);
@@ -134,18 +134,30 @@ function boot() {
   }
 
   /* ---- camera ---- */
+  const mon = $('#mon'), out = $('#read'), beatEl = $('#beat');
+  const hideMon = () => { mon.hidden = true; out.hidden = true; if (beatEl) beatEl.hidden = true; };
+  const showMon = () => { mon.hidden = false; out.hidden = false; if (beatEl) beatEl.hidden = false; };
+  hands.onError = err => {
+    console.warn('camera', err && err.message || err);
+    hideMon(); mark(); say('Hand tracking stopped', 5200);
+  };
   async function camera() {
-    if (hands.state === 'on') { hands.stop(); mark(); return true; } if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say('No camera available here'); return false; }
+    if (hands.state === 'on' || hands.state === 'opening') { hands.stop(); hideMon(); mark(); say('Camera off'); return false; }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { say('No camera available here'); return false; }
     say('Waking the camera', 9000); mark(true);
-    try { await hands.start(); awake(); say('Camera on'); mark(); return true; }
-    catch (e) { console.warn('camera', e && e.name, e && e.message); say(e && e.name === 'NotFoundError' ? 'No camera found' : e && e.name === 'NotAllowedError' ? 'No camera access here' : 'Hand tracking did not start', 5200); mark(); return false; }
+    try {
+      const ok = await hands.start();
+      if (!ok || hands.state !== 'on') return false;
+      awake(); showMon(); say('Camera on'); mark(); return true;
+    } catch (e) { console.warn('camera', e && e.name, e && e.message); say(e && e.name === 'NotFoundError' ? 'No camera found' : e && e.name === 'NotAllowedError' ? 'No camera access here' : 'Hand tracking did not start', 5200); mark(); return false; }
   }
 
   /* ---- values: hands when there are any, sliders otherwise ---- */
-  let reading = null, flicks = 0;
+  let reading = null, flicks = 0, flickEdge = false;
   const swapped = () => { if (ride.turns === turns) return; turns = ride.turns; if (live && run) { control(); another(); } };
-  const flicked = () => {
-    if (ride.flicks === flicks) return;
+  const onFlick = () => {
+    flickEdge = ride.flicks !== flicks;
+    if (!flickEdge) return;
     flicks = ride.flicks;
     if (!live || !run || black) return;
     const v = clamp(ride.flick || .65, .35, 1);
@@ -155,12 +167,12 @@ function boot() {
     if (!LOOK[now.look].trace && LOOK[now.look].name !== 'metal') E.body.strike(boltA, 2 + (v * 4 | 0), .022 + .02 * Math.max(0, -play.colour));
   };
   function values(dt) {
-    if (S && quant) sea = S.where(ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0)); else sea = { z: 0, hov: 0, wait: 0 };
+    if (S && quant) sea = S.where(heard()); else sea = { z: 0, hov: 0, wait: 0 };
     deep += (sea.z - deep) * (1 - Math.exp(-dt / (sea.z < deep ? .15 : .30))); hover += (sea.hov - hover) * (1 - Math.exp(-dt / .4)); if (deep < .001) deep = 0;
     hands.step(dt); reading = hands.state === 'on' ? hands.play() : null;
     ride.step(dt, hands.state === 'on' ? hands.list : [], hands, knob, { quant });
     play.on = ride.on ? 1 : 0; shut = quant && run && (ride.shut || pressed);
-    swapped(); flicked();
+    swapped(); onFlick();
     play.force = ride.force; play.colour = ride.colour; play.level = quant ? 1 : ride.level; play.apart = ride.apart; play.tilt = ride.tilt;
   }
 
@@ -182,7 +194,7 @@ function boot() {
     T += dt; drops.length = 0; ring[0] = ring[1] = ring[2] = ring[3] = 0;
     if (pinch && !pinch.moved && !pinch.sink) { pinch.held += dt; if (pinch.held >= .24) { pinch.sink = true; press(true); } }
     values(dt); events(); listen(dt); turning(dt); morph.step(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
-    const earNode = ext.from === 'line' && ext.an ? ext.an : S && S.ear;
+    const earNode = (S && S.ear) || ext.an;
     if (earNode && ctx && run && !black) spec.sample(earNode, ctx.sampleRate, dt); else spec.decay(dt);
     flowT += dt * (1 + 1.25 * spec.mid + .95 * spec.air);
     humPhase = (humPhase + dt * (1.2 + 3.2 * spec.low + 2.4 * spec.mid)) % (TAU * 16);
@@ -203,11 +215,10 @@ function boot() {
     viewTilt[1] = clamp(tilt[1] + (calm ? 0 : (ride.x - .5) * .48), -1.2, 1.2);
     const proxOff = calm ? 0 : (ride.prox - .33) * .09;
     rippleCd = Math.max(0, rippleCd - dt);
-    const flicked = ride.flicks !== lastFlicks; lastFlicks = ride.flicks;
     if (metal && !calm && ride.on && !ride.shut) {
       let hx = (ride.x - .5) * 1.4, hy = (.5 - ride.y) * 1.4;
       const hr = Math.hypot(hx, hy); if (hr > .78) { hx *= .78 / hr; hy *= .78 / hr; }
-      if (flicked) {
+      if (flickEdge) {
         flickDrop[0] = gel.cx + hx; flickDrop[1] = gel.cy + hy; flickDrop[2] = .075; flickDrop[3] = .014 * Math.max(.4, ride.flick);
         drops.push(flickDrop);
       } else if (hadHand && dt > 0) {
@@ -273,7 +284,6 @@ function boot() {
   let scale = 1, slow = 0, fast = 0, recoverWait = 0, last = 0, once = true;
   const baseLite = E.body.lite;
   function fit() { const w = Math.max(64, canvas.clientWidth), h = Math.max(64, canvas.clientHeight); let k = scale; const cap = 1.9e6; if (w * h * k * k > cap) k = Math.sqrt(cap / (w * h)); E.resize(Math.round(w * k), Math.round(h * k), .33); canvas.style.imageRendering = k === 1 ? 'pixelated' : 'auto'; }
-  const mon = $('#mon'), out = $('#read');
   const cells = $$('#beat i'), sinkEl = $('#sink'); let bars = '';
   function words() {
     const tone = play.colour > .33 ? '  crisp' : play.colour < -.33 ? '  heavy' : ''; if (ride.armed) return 'Open both'; if (named && T - named < 2.4) return LOOK[goal.look].name[0].toUpperCase() + LOOK[goal.look].name.slice(1) + ', ' + $$('[data-body]')[LOOK[goal.look].trace ? 2 : goal.body].textContent; if (!quant) return !ride.on ? (ride.away < 15 ? 'Away' : 'No hand') : ride.shut ? 'Quiet' : Math.round(play.force * 100) + tone + (ride.two ? '  echo ' + Math.round(play.apart * 100) : '');
@@ -327,7 +337,7 @@ function boot() {
   $$('[data-look]').forEach(b => b.addEventListener('click', () => { own(); go(+b.dataset.look, goal.body); mark(); })); $$('[data-body]').forEach(b => b.addEventListener('click', () => { own(); go(goal.look, +b.dataset.body); mark(); })); $$('[data-tone]').forEach(b => b.addEventListener('click', () => setTone(+b.dataset.tone))); $$('[data-lane]').forEach(b => b.addEventListener('click', () => { tr.toggleLane(b.dataset.lane); control(); mark(); })); $$('[data-hz]').forEach(b => b.addEventListener('click', () => { if (S && S.mains !== +b.dataset.hz) { S.events.length = 0; S.setMains(+b.dataset.hz); say(b.dataset.hz + ' Hz mains, ' + S.bpm.toFixed(2) + ' bpm'); mark(); } }));
   const press = on => { if (quant && live) pressed = on; else pressed = false; sinkEl.classList.toggle('down', pressed); }, wire = () => { quant = !quant; press(false); if (S) { S.calm(); S.mode = S.want; } ride.shut = false; control(); say(quant ? 'Quantize on' : 'Quantize off'); mark(); };
   sinkEl.addEventListener('pointerdown', e => { sinkEl.setPointerCapture(e.pointerId); press(true); }); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) sinkEl.addEventListener(n, () => press(false)); sinkEl.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) press(true); }); sinkEl.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') press(false); }); sinkEl.addEventListener('contextmenu', e => e.preventDefault()); $('#quant').addEventListener('click', wire);
-  const watch = () => { mon.hidden = !mon.hidden; out.hidden = $('#beat').hidden = mon.hidden; mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
+  const watch = () => { mon.hidden ? showMon() : hideMon(); mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
   $('#auto').addEventListener('click', () => { tr.setAuto(!tr.auto); slotT = 0; control(); mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
   $$('input[data-knob]').forEach(r => { const k = r.dataset.knob, set = user => { knob[k] = +r.value / 100; if (user) ride.manual(k); }; r.addEventListener('input', () => set(true)); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(true); }); set(false); });
   const foldEl = $('#fold');

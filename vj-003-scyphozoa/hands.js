@@ -130,7 +130,7 @@
       });
       if (myGen !== gen) { stopStream(st); return false; }
       H.aspect = (v.videoWidth || 4) / (v.videoHeight || 3);
-      const track = st.getVideoTracks()[0]; if (track) track.addEventListener('ended', () => { if (H.stream === st) H.stop(); });
+      const track = st.getVideoTracks()[0]; if (track) track.addEventListener('ended', () => { if (H.stream === st) { H.stop(); if (H.onError) H.onError(new Error('Camera stream ended')); } });
       if (!work) {
         const ok = await new Promise((resolve, reject) => {
           const w = new Worker('hand/worker.js'), safari = /^((?!chrome|android|crios|fxios).)*safari/i.test(navigator.userAgent);
@@ -168,7 +168,7 @@
     H.stop = () => {
       gen++;
       if (abortInit) { const fn = abortInit; abortInit = null; fn(); }
-      stopStream(H.stream); H.stream = null;
+      const st = H.stream; H.stream = null; stopStream(st);
       if (H.video) { H.video.srcObject = null; H.video = null; }
       H.state = 'off'; H.list.length = 0; H.apart = 0; H.tilt = 0; sent = -Infinity; drawn = -Infinity; levelsInit = false; H.levels[0] = 0; H.levels[1] = 255;
     };

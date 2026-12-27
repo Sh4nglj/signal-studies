@@ -1141,3 +1141,55 @@ test('External audio routes automatically through shared Tone, ASCII, Echo, Room
   const tCut = 2.12;
   assert.ok(maxPathGain(S.input, sum, tCut) < 1e-3, `Blackout cut=1 must silence all external dry+wet paths, got ${maxPathGain(S.input, sum, tCut)}`);
 });
+
+test('External audio (S.free = true) gates internal crackle, buzz, noise wall, and drone gains to 0', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const S = Sound.make(ctx, { volume: 0.8 });
+  S.free = true;
+  S.quant = true;
+  S.start(0);
+
+  // Locate crG (downstream of 4.1s crackle buffer), buG (downstream of 1.5s arcB buffer),
+  // wallG (downstream of noise -> bandpass 180 Hz -> waveShaper -> wallG),
+  // and drG (downstream of chordIn -> drF 260 Hz -> drP -> drG).
+  const crackleSrc = ctx.nodesByKind('bufferSource').find(s => s.loop && s.buffer && Math.abs(s.buffer.duration - 4.1) < 0.05);
+  const arcSrc = ctx.nodesByKind('bufferSource').find(s => s.loop && s.buffer && Math.abs(s.buffer.duration - 1.5) < 0.05);
+  const wallF = ctx.nodesByKind('biquadFilter').find(f => f.type === 'bandpass' && Math.abs(f.frequency.valueAt(0) - 180) < 1);
+  const drF = ctx.nodesByKind('biquadFilter').find(f => f.type === 'lowpass' && Math.abs(f.frequency.valueAt(0) - 260) < 1);
+
+  assert.ok(crackleSrc && arcSrc && wallF && drF, 'expected crackle, buzz, wall, and drone synth chains');
+  const crG = crackleSrc.connections[0];
+  const buG = arcSrc.connections[0];
+  const wallG = wallF.connections[0].connections[0];
+  const drG = drF.connections[0].connections[0];
+  assert.ok(crG && buG && wallG && drG, 'expected crG, buG, wallG, drG gain nodes');
+
+  // Neutral external playback on Chrysaora (species 4, highest sp.arc = 1.85)
+  const neutral = {
+    species: 4, force: 0.5, colour: 0, level: 1, turn: 0, apart: 0,
+    echo: 0.5, filter: 0.5, hiss: 0, crush: 0, cut: 0, prox: 0.33, y: 0.5, pan: 0,
+  };
+  S.set(neutral, 0.1);
+  const tN = 1.0;
+  assert.ok(crG.gain.valueAt(tN) < 1e-6, `crG leaked at neutral external audio: ${crG.gain.valueAt(tN)}`);
+  assert.ok(buG.gain.valueAt(tN) < 1e-6, `buG leaked at neutral external audio: ${buG.gain.valueAt(tN)}`);
+  assert.ok(wallG.gain.valueAt(tN) < 1e-6, `wallG leaked at neutral external audio: ${wallG.gain.valueAt(tN)}`);
+  assert.ok(drG.gain.valueAt(tN) < 1e-6, `drG leaked at neutral external audio: ${drG.gain.valueAt(tN)}`);
+
+  // Heavily modulated external audio: Chrysaora + high force + heavy colour + wide apart + reduced level
+  S.set(Object.assign({}, neutral, { species: 4, force: 0.95, colour: -0.9, apart: 0.9, level: 0.4 }), 1.2);
+  const tMod = 2.5;
+  assert.ok(crG.gain.valueAt(tMod) < 1e-6, `crG leaked under heavy Chrysaora modulation: ${crG.gain.valueAt(tMod)}`);
+  assert.ok(buG.gain.valueAt(tMod) < 1e-6, `buG leaked under heavy Chrysaora modulation: ${buG.gain.valueAt(tMod)}`);
+  assert.ok(wallG.gain.valueAt(tMod) < 1e-6, `wallG leaked under heavy Chrysaora modulation: ${wallG.gain.valueAt(tMod)}`);
+  assert.ok(drG.gain.valueAt(tMod) < 1e-6, `drG leaked under heavy Chrysaora modulation: ${drG.gain.valueAt(tMod)}`);
+
+  // Returning to internal synthesis (S.free = false) restores all four internal voices cleanly
+  S.free = false;
+  S.set(Object.assign({}, neutral, { species: 4, force: 0.95, colour: -0.9, apart: 0.9, level: 1 }), 3.0);
+  const tInt = 4.2;
+  assert.ok(crG.gain.valueAt(tInt) > 0.1, `crG should resume when S.free = false, got ${crG.gain.valueAt(tInt)}`);
+  assert.ok(buG.gain.valueAt(tInt) > 0.01, `buG should resume when S.free = false, got ${buG.gain.valueAt(tInt)}`);
+  assert.ok(wallG.gain.valueAt(tInt) > 0.05, `wallG should resume when S.free = false, got ${wallG.gain.valueAt(tInt)}`);
+  assert.ok(drG.gain.valueAt(tInt) > 0.05, `drG should resume when S.free = false, got ${drG.gain.valueAt(tInt)}`);
+});

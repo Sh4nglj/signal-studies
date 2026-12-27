@@ -134,10 +134,9 @@
     /* nineteen small sounds, one per segment of the rim, shaped by active Species */
     function buildTicks(sp) {
       if (kitCache[sp]) return kitCache[sp];
-      const P = SPECIES[sp] || SPECIES[0], R = rng(S.seed * 31 + 7), f0 = S.mains, lK = pole(.5), fleshK = pole(.22), fmK = pole(.36), out = [];
+      const P = SPECIES[sp] || SPECIES[0], f0 = S.mains, lK = pole(.5), fleshK = pole(.22), fmK = pole(.36), out = [];
       for (let i = 0; i < 19; i++) {
-        const kind = [0, 1, 2, 0, 3, 1, 0, 4, 2, 1][(R() * 10) | 0], oct = [12, 16, 24, 96, 128, 144][(R() * 6) | 0], r2 = rng(i + S.seed * 100 + sp * 37);
-        R(); R(); R(); // advance RNG identically to score layout
+        const { kind, oct } = S.score[i], r2 = rng(i + S.seed * 100 + sp * 37);
         if (P.tickKind === 'alarm') {
           const f = f0 * 5.5 * Math.pow(2, ALARM_SEMI[i] / 12), len = .028 + (18 - i) * .0016;
           out.push(buffer(len * 3, 1, d => { let l = 0; for (let n = 0; n < d.length; n++) { const t = n / sr, w = r2() * 2 - 1; l += (w - l) * lK; const ping = Math.sin(TAU * f * t) * Math.exp(-t / len * 2.2) + .26 * Math.sin(TAU * f * 2 * t) * Math.exp(-t / (len * .55) * 2.4) + .12 * (w - l) * Math.exp(-t / .0018); d[n] = Math.min(1, t / .00012) * ping * .82; } }));
@@ -164,8 +163,8 @@
     function kit() {
       const R = rng(S.seed * 31 + 7); S.score = []; kitCache = {};
       for (let i = 0; i < 19; i++) {
-        R(); R();
-        S.score.push({ gate: R(), level: .35 + .65 * R(), late: (R() - .35) * .010 });
+        const kind = [0, 1, 2, 0, 3, 1, 0, 4, 2, 1][(R() * 10) | 0], oct = [12, 16, 24, 96, 128, 144][(R() * 6) | 0];
+        S.score.push({ kind, oct, gate: R(), level: .35 + .65 * R(), late: (R() - .35) * .010 });
       }
       ticks = buildTicks(S.species);
     }
@@ -310,14 +309,14 @@
     S.set = (c, t) => { t = t === undefined ? ctx.currentTime : t; S.last = c; if (c.species !== undefined) { const spIdx = clamp(c.species | 0, 0, SPECIES.length - 1); if (spIdx !== S.species) applySpecies(spIdx, t); } if (S.quant) drift(t, c.colour); desk(c, t, S.depth(t)); };
     // z: how deep. d is the part of it behind the wall (no top), h the part above the floor (no bottom)
     function desk(c, t, z, back) {
-      const sp = SPECIES[S.species] || SPECIES[0], Q = S.quant, d = z * (1 - sea.hov), h = z * sea.hov, put = back ? (p, v, at) => p.setTargetAtTime(v, at, .022) : to, surf = !!(back || (sea.from > .05 && t >= sea.at && t < sea.at + .35)), m = mixAt(t), k = .045, L = n => S.lanes[n] === undefined ? 1 : S.lanes[n], F = c.force, heavy = Math.max(0, -c.colour), crisp = Math.max(0, c.colour), lv = c.level, open = clamp(c.filter + (c.turn || 0) * .30 + crisp * .22 - heavy * .20 - .46 * d - .10 * h, 0, 1), thr = Q && S.thrown !== undefined && t >= S.thrown && t < S.thrown + 8 * S.sixteenth ? 1 : 0;
+      const sp = SPECIES[S.species] || SPECIES[0], Q = S.quant, intOn = S.free ? 0 : 1, d = z * (1 - sea.hov), h = z * sea.hov, put = back ? (p, v, at) => p.setTargetAtTime(v, at, .022) : to, surf = !!(back || (sea.from > .05 && t >= sea.at && t < sea.at + .35)), m = mixAt(t), k = .045, L = n => intOn * (S.lanes[n] === undefined ? 1 : S.lanes[n]), F = c.force, heavy = Math.max(0, -c.colour), crisp = Math.max(0, c.colour), lv = c.level, open = clamp(c.filter + (c.turn || 0) * .30 + crisp * .22 - heavy * .20 - .46 * d - .10 * h, 0, 1), thr = Q && S.thrown !== undefined && t >= S.thrown && t < S.thrown + 8 * S.sixteenth ? 1 : 0;
       const pan = clamp(c.pan || 0, -1, 1), prox = c.prox === undefined ? .33 : clamp(c.prox, 0, 1), proxD = prox - .33, elev = c.y === undefined ? 0 : clamp((.5 - c.y) * 2, -1, 1);
       S.cut = open; S.force = F * (lv > .12 ? 1 : 0); S.colour = c.colour; S.pan = pan; S.density = clamp((.06 + .58 * F + .16 * crisp - .14 * heavy) * sp.density, 0, 1) * (lv > .12 ? 1 : 0); const wall = mix(700, 7500, open);
       put(kickG.gain, m.kick * L('kick') * (.42 + .32 * F - .02 * heavy - .20 * crisp) * lv * (1 - .40 * d), t, .02); put(kickF.frequency, wall * Math.pow(96 / wall, soft(.05, .85, d)), t, k); put(rumG.gain, m.rumble * sp.rumble * L('kick') * (.12 + .28 * F) * (1 + .5 * heavy) * (1 - .8 * crisp) * lv * (Q && !S.grid ? 0 : 1) * (1 - .72 * d) * (1 - h), t, Q && !S.grid ? .4 : k); put(rumF.frequency, 150 - 62 * d, t, k);
       put(humOut.gain, m.hum * L('hum') * (.50 + .60 * F) * (1 + .35 * heavy) * (1 - .55 * crisp) * 1.15 * mix(.10, 1, lv) * (1 - .35 * z), t, k); put(humPre.gain, (.75 + .9 * F + 1.5 * heavy * (1 - .7 * z)) * sp.humDrive, t, k); put(humF.frequency, clamp(260 * sp.humFreq * Math.pow(2, open * 3.6 + F * .7), 120, sr * .42), t, k); put(humF.Q, clamp(sp.humQ + elev * 1.6, 1.0, 8.0), t, k);
-      put(tickG.gain, m.tick * L('tick') * (1.0 + 1.0 * F) * (1 + .7 * crisp) * (1 - .45 * heavy) * lv, t, k); put(tickF.frequency, clamp((2500 + 15000 * open - 1700 * d) * sp.tickBright, 900, sr * .45), t, k); put(tickP.pan, clamp(pan * .55, -.75, .75), t, .045); put(chOut.gain, m.chord * L('chord') * 2.3 * (.55 + .45 * F) * lv, t, k); put(chP.pan, clamp(pan * .65, -.75, .75), t, .045); put(f1.Q, clamp(sp.chordQ + elev * 1.1, .6, 5.5), t, k); put(drG.gain, (m.drone * L('chord') * .55 + (1 - lv) * .10 + (c.apart || 0) * .16 + (.13 * d + .04 * h) * L('chord')) * .9, t, .15); put(drF.frequency, 180 + 700 * open * open + 120 * d + 420 * h, t, .1);
-      put(hissG.gain, m.hiss * c.hiss * 1.25 * (.6 + .8 * heavy + .4 * crisp) * mix(.25, 1, lv) * (1 - .35 * d), t, k); put(hissF.frequency, 900 + 5200 * open, t, .2); put(wallG.gain, heavy * (.10 + .26 * F) * m.arc * lv * (1 - .85 * z), t, k); put(wallF.frequency, 130 + 520 * F + 420 * open, t, k);
-      put(crG.gain, m.arc * sp.arc * lv * clamp(heavy * (.15 + .55 * F) + F * F * .10, 0, 1) * .85 * (1 - .9 * z), t, .02); put(buG.gain, m.arc * sp.arc * lv * heavy * F * F * .085 * (1 - z), t, .02); put(arcP.pan, clamp(pan, -.9, .9), t, .03);
+      put(tickG.gain, m.tick * L('tick') * (1.0 + 1.0 * F) * (1 + .7 * crisp) * (1 - .45 * heavy) * lv, t, k); put(tickF.frequency, clamp((2500 + 15000 * open - 1700 * d) * sp.tickBright, 900, sr * .45), t, k); put(tickP.pan, clamp(pan * .55, -.75, .75), t, .045); put(chOut.gain, m.chord * L('chord') * 2.3 * (.55 + .45 * F) * lv, t, k); put(chP.pan, clamp(pan * .65, -.75, .75), t, .045); put(f1.Q, clamp(sp.chordQ + elev * 1.1, .6, 5.5), t, k); put(drG.gain, intOn * (m.drone * L('chord') * .55 + (1 - lv) * .10 + (c.apart || 0) * .16 + (.13 * d + .04 * h) * L('chord')) * .9, t, .15); put(drF.frequency, 180 + 700 * open * open + 120 * d + 420 * h, t, .1);
+      put(hissG.gain, intOn * m.hiss * c.hiss * 1.25 * (.6 + .8 * heavy + .4 * crisp) * mix(.25, 1, lv) * (1 - .35 * d), t, k); put(hissF.frequency, 900 + 5200 * open, t, .2); put(wallG.gain, intOn * heavy * (.10 + .26 * F) * m.arc * lv * (1 - .85 * z), t, k); put(wallF.frequency, 130 + 520 * F + 420 * open, t, k);
+      put(crG.gain, intOn * m.arc * sp.arc * lv * clamp(heavy * (.15 + .55 * F) + F * F * .10, 0, 1) * .85 * (1 - .9 * z), t, .02); put(buG.gain, intOn * m.arc * sp.arc * lv * heavy * F * F * .085 * (1 - z), t, .02); put(arcP.pan, clamp(pan, -.9, .9), t, .03);
       const extOpen = clamp(open / .50, 0, 1), topF = Math.min(18000, sr * .45);
       put(tone.frequency, S.free ? 320 * Math.pow(topF / 320, extOpen) : 320 * Math.pow(2, open * 5.6), t, k); put(tone2.frequency, S.free ? 500 * Math.pow(topF / 500, extOpen) : 500 * Math.pow(2, open * 5.2), t, k); put(tone.Q, S.free ? clamp(.6 + Math.max(0, elev) * 1.8, .5, 3.5) : .6, t, k); put(crushOn.gain, c.crush * (1 - z), t, k); put(crushOff.gain, 1 - c.crush * .85 * (1 - z), t, k);
       // hands apart lengthen the tape. Quantized, the first loop only stops at lengths that sit on the beat, and the second keeps its own 264 ms

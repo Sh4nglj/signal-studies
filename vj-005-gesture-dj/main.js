@@ -121,6 +121,350 @@ function boot() {
   let shown = null;
   const baseLite = E ? E.body.lite : false;
 
+  // ---- Hand Tracking & Split-Hand DJ Conditioner ----
+  const hands = window.Hands ? Hands.make() : null;
+  const conditioner = window.Conditioner ? Conditioner.make() : null;
+  const handMonitorEl = $('#hand-monitor');
+  const handCanvas = $('#hand-canvas');
+  const hmStatusEl = $('#hm-status');
+  const hmLeftEl = $('#hm-left');
+  const hmRightEl = $('#hm-right');
+  const hmGestureEl = $('#hm-gesture');
+  const camBtn = $('#cam-btn');
+
+  let gestureState = conditioner ? conditioner.getState() : null;
+  let gestureOffsetsDirty = false;
+  let prevGesturePinching = false;
+  let pendingGestureFreezeReleaseAt = null;
+  let heldGestureFreezeAmt = 0;
+  let prevGestureFreezeOffset = 0;
+  let lastMonitorOverlayMs = -Infinity;
+
+  function updateCamUi() {
+    const camState = hands ? hands.state : 'off';
+    const showMonitor = !!(
+      handMonitorEl &&
+      !hudEl.classList.contains('off') &&
+      hands &&
+      (camState === 'on' || camState === 'opening' || hands.list.length > 0)
+    );
+    if (handMonitorEl) {
+      handMonitorEl.classList.toggle('on', showMonitor);
+      handMonitorEl.setAttribute('aria-hidden', String(!showMonitor));
+    }
+    if (camBtn) {
+      camBtn.setAttribute('aria-pressed', String(camState === 'on' || camState === 'opening'));
+      if (camState === 'opening') camBtn.textContent = 'Opening…';
+      else if (camState === 'on') camBtn.textContent = 'Cam On [C]';
+      else camBtn.textContent = 'Camera [C]';
+    }
+    if (hmStatusEl) {
+      if (camState === 'opening') hmStatusEl.textContent = 'OPENING';
+      else if (camState === 'on') hmStatusEl.textContent = (hands.how || 'ON') + (hands.ms > 0 ? ' ' + Math.round(hands.ms) + 'ms' : '');
+      else if (hands && hands.list.length > 0) hmStatusEl.textContent = 'SIM';
+      else hmStatusEl.textContent = 'OFF';
+    }
+  }
+
+  function describeCameraError(err) {
+    const name = err && err.name ? String(err.name) : '';
+    const msg = err && err.message ? String(err.message) : '';
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return 'Camera permission denied — allow webcam or use HUD controls';
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return 'No webcam found — keyboard and mouse controls active';
+    }
+    if (name === 'NotReadableError' || name === 'TrackStartError') {
+      return 'Camera busy in another app';
+    }
+    return 'Camera unavailable' + (msg ? ': ' + msg : '');
+  }
+
+  async function toggleCamera() {
+    if (!hands) {
+      say('Hand tracking unavailable');
+      return false;
+    }
+    if (hands.state === 'on' || hands.state === 'opening') {
+      hands.stop();
+      if (prevGesturePinching && waveform) {
+        waveform.clearJumpPreview();
+        prevGesturePinching = false;
+      }
+      updateCamUi();
+      say('Camera off — offsets gliding to neutral');
+      return false;
+    }
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      say('Webcam API unavailable in this browser', 4000);
+      return false;
+    }
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    try {
+      const startPromise = hands.start();
+      updateCamUi();
+      say('Opening camera…', 3000);
+      const ok = await startPromise;
+      updateCamUi();
+      if (ok) {
+        say('Camera on (' + (hands.how || 'ready') + ')');
+      }
+      return !!ok;
+    } catch (err) {
+      console.warn('Camera start failed:', err);
+      updateCamUi();
+      say(describeCameraError(err), 4500);
+      return false;
+    }
+  }
+
+  if (hands) {
+    hands.onError = err => {
+      updateCamUi();
+      say(describeCameraError(err), 4000);
+    };
+  }
+
+  function drawHandMonitorOverlay(tMs, g) {
+    if (!handCanvas || !hands) return;
+    if (tMs - lastMonitorOverlayMs < 40) return;
+    lastMonitorOverlayMs = tMs;
+
+    hands.monitor(handCanvas, tMs, !!now.neg);
+
+    const ctx2d = handCanvas.getContext('2d');
+    if (!ctx2d || !hands.list.length) return;
+
+    const W = handCanvas.width;
+    const Hh = handCanvas.height;
+    const ink = now.neg ? '#0b0b0b' : '#ededed';
+    const paper = now.neg ? '#ececec' : '#090909';
+    const aspect = hands.aspect || (4 / 3);
+    const cut = aspect > 4 / 3 ? (aspect - 4 / 3) / 2 : 0;
+    const sy = aspect < 4 / 3 ? aspect * 0.75 : 1;
+    const mapPt = (h, i) => [
+      ((h.p[i * 2] - cut) / Math.min(aspect, 4 / 3)) * W,
+      ((h.p[i * 2 + 1] - 0.5) / sy + 0.5) * Hh,
+    ];
+
+    ctx2d.save();
+    ctx2d.font = 'bold 10px "Fragment Mono", ui-monospace, Menlo, Consolas, monospace';
+    ctx2d.textAlign = 'center';
+    ctx2d.textBaseline = 'middle';
+
+    for (let i = 0; i < hands.list.length; i++) {
+      const h = hands.list[i];
+      if (!h || h.lost) continue;
+      const isLeft = h.side === 'Left';
+      const [px, py] = mapPt(h, 9);
+      const bx = clamp(px, 12, W - 12);
+      const by = clamp(py - 14, 10, Hh - 10);
+      const isFist = isLeft ? !!(g && g.left.shut) : !!(g && g.right.shut);
+      const isPinch = !isLeft && !!(g && g.right.pinching);
+
+      // Crisp L / R handedness pill over tracked palm
+      ctx2d.fillStyle = (isFist || isPinch) ? ink : paper;
+      ctx2d.fillRect(bx - 8, by - 7, 16, 14);
+      ctx2d.strokeStyle = ink;
+      ctx2d.lineWidth = 1;
+      ctx2d.strokeRect(bx - 8 + 0.5, by - 7 + 0.5, 15, 13);
+      ctx2d.fillStyle = (isFist || isPinch) ? paper : ink;
+      ctx2d.fillText(isLeft ? 'L' : 'R', bx, by + 0.5);
+
+      // Fist ring indicator around palm center
+      if (isFist) {
+        ctx2d.beginPath();
+        ctx2d.arc(px, py, 10, 0, TAU);
+        ctx2d.strokeStyle = ink;
+        ctx2d.lineWidth = 1.8;
+        ctx2d.stroke();
+      }
+      // Pinch drag vector from anchor X to current X on Right Hand
+      if (isPinch && g && g.right.pinchAnchorX !== null) {
+        const ax = (((g.right.pinchAnchorX * aspect) - cut) / Math.min(aspect, 4 / 3)) * W;
+        ctx2d.beginPath();
+        ctx2d.moveTo(ax, py);
+        ctx2d.lineTo(px, py);
+        ctx2d.strokeStyle = ink;
+        ctx2d.lineWidth = 2;
+        ctx2d.stroke();
+      }
+    }
+    ctx2d.restore();
+  }
+
+  function renderHandMonitorBadges(g) {
+    updateCamUi();
+    if (!g) return;
+    if (hmLeftEl) {
+      let txt = 'L · --';
+      let cls = 'hm-badge';
+      if (g.left.present) {
+        cls += ' active';
+        if (g.doubleFistArmed) { txt = 'L · POP ARM'; cls += ' alert'; }
+        else if (g.singleFreeze) { txt = 'L · FREEZE'; cls += ' alert'; }
+        else if (g.left.shut) { txt = 'L · FIST'; cls += ' alert'; }
+        else { txt = 'L · REV ' + Math.round(g.offsets.reverb * 100) + '%'; }
+      }
+      hmLeftEl.textContent = txt;
+      hmLeftEl.className = cls;
+    }
+    if (hmRightEl) {
+      let txt = 'R · --';
+      let cls = 'hm-badge';
+      if (g.right.present) {
+        cls += ' active';
+        if (g.doubleFistArmed) { txt = 'R · POP ARM'; cls += ' alert'; }
+        else if (g.right.pinching) {
+          const jb = g.jumpPreview;
+          txt = 'R · PINCH' + (jb ? ' ' + (jb > 0 ? '+' : '') + jb + 'b' : '');
+          cls += ' alert';
+        } else if (g.right.shut) {
+          txt = 'R · FIST';
+          cls += ' alert';
+        } else if (Math.abs(g.offsets.filter) > 0.05) {
+          txt = 'R · ' + (g.offsets.filter > 0 ? 'HPF ' : 'LPF ') + Math.round(Math.abs(g.offsets.filter) * 100) + '%';
+        } else {
+          txt = 'R · NEUTRAL';
+        }
+      }
+      hmRightEl.textContent = txt;
+      hmRightEl.className = cls;
+    }
+    if (hmGestureEl) {
+      let label = 'SHOW HANDS';
+      let active = false;
+      if (g.doubleFistArmed) {
+        label = 'DOUBLE FIST — OPEN TO ADVANCE';
+        active = true;
+      } else if (g.buildUpWash) {
+        label = 'HOLD FISTS ' + Math.round(g.doubleFistProgress * 100) + '%';
+        active = true;
+      } else if (g.right.pinching) {
+        label = g.jumpPreview
+          ? 'BEAT JUMP ' + (g.jumpPreview > 0 ? '+' : '') + g.jumpPreview + ' BEATS'
+          : 'PINCH DRAG X TO BEAT JUMP';
+        active = true;
+      } else if (g.singleFreeze) {
+        label = 'FREEZE / WASH ACTIVE';
+        active = true;
+      } else if (g.twoHands && g.offsets.spread > 0.12) {
+        label = 'SPREAD ' + Math.round(g.offsets.spread * 100) + '%';
+        active = true;
+      } else if (g.anyPresent) {
+        const spPct = Math.round(g.offsets.species * 100);
+        label = 'SPECIES ' + (spPct >= 0 ? '+' : '') + spPct + '%';
+        active = true;
+      } else if (hands && hands.state === 'opening') {
+        label = 'STARTING WEBCAM…';
+      }
+      hmGestureEl.textContent = label;
+      hmGestureEl.classList.toggle('active', active);
+    }
+  }
+
+  function stepGestures(dt, tMs) {
+    if (!hands || !conditioner) return;
+    if (hands.state === 'on') {
+      hands.pump(tMs);
+    }
+    const trackingActive = hands.state === 'on' || hands.list.length > 0;
+    if (trackingActive) {
+      hands.step(dt);
+    }
+    if (!trackingActive && !gestureOffsetsDirty) {
+      if (hands.state === 'opening') updateCamUi();
+      return;
+    }
+
+    const g = conditioner.step(dt, hands);
+    gestureState = g;
+
+    if (g.freezeEntered) {
+      pendingGestureFreezeReleaseAt = null;
+      heldGestureFreezeAmt = 0;
+      say('Freeze / Wash (Left fist)');
+    }
+    if (g.freezeReleased && decks) {
+      const mix = decks.getMixState();
+      const q = decks.getNextQuantizedTime(mix.primary, 'beat');
+      const releaseWhen = q && q.ctxTime !== null ? q.ctxTime : null;
+      if (releaseWhen !== null && ctx && releaseWhen > ctx.currentTime + 0.008) {
+        pendingGestureFreezeReleaseAt = releaseWhen;
+        heldGestureFreezeAmt = Math.max(0.35, prevGestureFreezeOffset);
+      } else {
+        pendingGestureFreezeReleaseAt = null;
+        heldGestureFreezeAmt = 0;
+      }
+    }
+    if (pendingGestureFreezeReleaseAt !== null) {
+      if (!ctx || ctx.currentTime >= pendingGestureFreezeReleaseAt || g.singleFreeze || g.doubleFistArmed) {
+        pendingGestureFreezeReleaseAt = null;
+        heldGestureFreezeAmt = 0;
+      }
+    }
+    prevGestureFreezeOffset = g.offsets.freeze;
+
+    const effectiveFreezeOffset = pendingGestureFreezeReleaseAt !== null
+      ? heldGestureFreezeAmt
+      : g.offsets.freeze;
+
+    if (decks && decks.fx) {
+      decks.fx.setGestureOffsets({
+        filter: g.offsets.filter,
+        reverb: g.offsets.reverb,
+        species: g.offsets.species,
+        spread: g.offsets.spread,
+        freeze: effectiveFreezeOffset,
+      });
+    }
+
+    // Pinch-Locked Beat Jump preview & commit
+    if (g.right.pinching) {
+      if (waveform && decks) {
+        waveform.setJumpPreview(decks.getMixState().focused, g.jumpPreview);
+      }
+      prevGesturePinching = true;
+    } else if (prevGesturePinching) {
+      prevGesturePinching = false;
+      if (waveform) waveform.clearJumpPreview();
+    }
+    if (g.jumpCommit !== 0 && decks) {
+      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+      const res = decks.beatJump(g.jumpCommit);
+      if (res && res.ok) {
+        say('Beat Jump ' + (g.jumpCommit > 0 ? '+' : '') + g.jumpCommit + 'b · Deck ' + res.deckId);
+      }
+      renderDeckUi();
+    }
+
+    // Double-Fist Pop quantized mix-stage advance
+    if (g.stageAdvance) {
+      handleAdvanceMixStage();
+    }
+
+    const hasActiveOffsets =
+      Math.abs(g.offsets.filter) > 0 ||
+      g.offsets.reverb > 0 ||
+      Math.abs(g.offsets.species) > 0 ||
+      g.offsets.spread > 0 ||
+      effectiveFreezeOffset > 0 ||
+      pendingGestureFreezeReleaseAt !== null ||
+      g.anyPresent ||
+      hands.list.length > 0;
+
+    if (!hasActiveOffsets && !trackingActive) {
+      gestureOffsetsDirty = false;
+    } else {
+      gestureOffsetsDirty = true;
+    }
+
+    if ((hands.state === 'on' || hands.list.length > 0) && !hudEl.classList.contains('off')) {
+      drawHandMonitorOverlay(tMs, g);
+    }
+  }
+
   // ---- Audio & Dual-Deck Engine ----
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const ctx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
@@ -423,6 +767,10 @@ function boot() {
     stageEl.classList.toggle('neg', !!now.neg);
     markUi();
     if (waveform && !hudEl.classList.contains('off')) waveform.render();
+    if (hands && (hands.state === 'on' || hands.list.length > 0) && !hudEl.classList.contains('off')) {
+      lastMonitorOverlayMs = -Infinity;
+      drawHandMonitorOverlay(performance.now(), gestureState);
+    }
     say(now.neg ? 'Negative print' : 'Positive dark-field');
   }
 
@@ -430,6 +778,7 @@ function boot() {
     const hide = forceHidden !== undefined ? !!forceHidden : !hudEl.classList.contains('off');
     hudEl.classList.toggle('off', hide);
     hudShowEl.classList.toggle('on', hide);
+    updateCamUi();
     if (!hide && waveform) {
       waveform.resize();
       waveform.render();
@@ -445,7 +794,9 @@ function boot() {
     $$('[data-reading]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(+btn.dataset.reading === now.reading));
     });
-    const toneBtn = $('#tone-btn');
+    if (camBtn) camBtn.addEventListener('click', () => { toggleCamera(); });
+
+  const toneBtn = $('#tone-btn');
     if (toneBtn) toneBtn.textContent = now.neg ? 'Negative' : 'Positive';
   }
 
@@ -691,7 +1042,7 @@ function boot() {
       shownMetal.tubeW = (q.tubeW || 0.03) * (1 + 0.45 * kickEnv);
       shownMetal.softbox = (q.soft || 0) * flick;
       shownMetal.panelL = q.panel || 0;
-      shownMetal.size = 1 + 0.04 * spec.sub + 0.12 * fxSpread;
+      shownMetal.size = 1 + 0.04 * spec.sub + 0.20 * fxSpread;
       shownMetal.rot = T * 0.045;
       shownMetal.hum = 0.004 * spec.sub + 0.003 * spec.low + 0.0018 * spec.mid;
       humSpec[0] = clamp(spec.mid * 0.75 + spec.air * 0.85, 0, 1);
@@ -712,7 +1063,7 @@ function boot() {
       sb.t = T;
       sb.flowT = flowT;
       sb.idle = 0.025 * kickEnv + 0.015 * spec.sub;
-      sb.zoom = 0.80 * (1 + 0.14 * fxSpread);
+      sb.zoom = 0.80 * (1 + 0.22 * fxSpread);
       sb.focus = 1;
       sb.sq = v.sq;
       sb.flesh = L.trace ? 0 : v.flesh;
@@ -792,17 +1143,21 @@ function boot() {
     }
     const raw = lastFrameMs ? (t - lastFrameMs) / 1000 : 0.016;
     lastFrameMs = t;
+    const dt = clamp(raw, 0.004, 0.04);
+    stepGestures(dt, t);
+
     if (!E || E.lost) {
       if (waveform && !hudEl.classList.contains('off')) waveform.render();
-      uiTick += clamp(raw, 0.004, 0.04);
+      uiTick += dt;
       if (uiTick >= 0.15) {
         uiTick = 0;
         renderDeckUi();
+        renderFxUi();
+        renderHandMonitorBadges(gestureState);
       }
       return;
     }
 
-    const dt = clamp(raw, 0.004, 0.04);
     if (!calm || once) {
       once = false;
       frame(dt);
@@ -818,6 +1173,7 @@ function boot() {
       }
       renderDeckUi();
       renderFxUi();
+      renderHandMonitorBadges(gestureState);
     }
 
     if (raw > 0.25) return;
@@ -1110,6 +1466,8 @@ function boot() {
     btn.addEventListener('click', () => setReading(+btn.dataset.reading));
   });
 
+  if (camBtn) camBtn.addEventListener('click', () => { toggleCamera(); });
+
   const toneBtn = $('#tone-btn');
   if (toneBtn) toneBtn.addEventListener('click', () => setTone(now.neg ? 0 : 1));
 
@@ -1179,6 +1537,8 @@ function boot() {
       setSpecies(spIdx);
     } else if (rdIdx >= 0) {
       setReading(rdIdx);
+    } else if (k === 'c') {
+      toggleCamera();
     } else if (k === 'i') {
       setTone(now.neg ? 0 : 1);
     } else if (k === 'h') {
@@ -1221,6 +1581,7 @@ function boot() {
     fit();
   }
   markUi();
+  updateCamUi();
   renderFxUi();
   loadDemoTracks();
   warmFields();
@@ -1232,10 +1593,15 @@ function boot() {
     decks,
     fx: decks ? decks.fx : null,
     waveform,
+    hands,
+    conditioner,
+    toggleCamera,
     setJumpPreview,
     Beatgrid: window.Beatgrid,
     SpeciesFX: window.SpeciesFX,
     Waveform: window.Waveform,
+    Hands: window.Hands,
+    Conditioner: window.Conditioner,
     gel,
     morph,
     spec,
@@ -1256,6 +1622,7 @@ function boot() {
     squeeze,
     fit,
     warmFields,
+    get gesture() { return gestureState; },
     get shown() { return shown; },
   };
 }

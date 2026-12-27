@@ -383,13 +383,12 @@ function boot() {
   function setSpecies(idx) {
     const target = clamp(idx | 0, 0, SPECIES_TRAITS.length - 1);
     const L = READINGS[now.reading];
-    if (L.trace && target !== 2) {
-      say('Trace Reading displays Specimen');
-      return;
-    }
     if (target === now.species) return;
     const prev = morph.active ? (morph.mix > 0.5 ? morph.b : morph.a) : now.species;
     now.species = target;
+    if (decks && decks.fx) {
+      decks.fx.setSpecies(target);
+    }
     if (!calm && L.name !== 'Metal' && !L.trace) {
       morph.start(prev, target, { dur: 1.25 });
     } else {
@@ -398,7 +397,8 @@ function boot() {
     squeeze(0.75, undefined, true);
     burstEnv = Math.max(burstEnv, 0.35);
     markUi();
-    say(SPECIES_TRAITS[target].name);
+    renderFxUi();
+    say(L.trace && target !== 2 ? 'Trace · FX: ' + SPECIES_TRAITS[target].name : SPECIES_TRAITS[target].name);
   }
 
   function setReading(idx) {
@@ -437,18 +437,51 @@ function boot() {
   }
 
   function markUi() {
-    const traceOn = !!READINGS[now.reading].trace;
-    const shownSp = traceOn ? 2 : now.species;
     $$('[data-species]').forEach(btn => {
       const i = +btn.dataset.species;
-      btn.setAttribute('aria-pressed', String(i === shownSp));
-      btn.disabled = traceOn;
+      btn.setAttribute('aria-pressed', String(i === now.species));
+      btn.disabled = false;
     });
     $$('[data-reading]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(+btn.dataset.reading === now.reading));
     });
     const toneBtn = $('#tone-btn');
     if (toneBtn) toneBtn.textContent = now.neg ? 'Negative' : 'Positive';
+  }
+
+  function formatHz(hz) {
+    return hz >= 1000 ? (hz / 1000).toFixed(1) + 'k' : Math.round(hz) + ' Hz';
+  }
+
+  function renderFxUi() {
+    if (!decks || !decks.fx) return;
+    const st = decks.fx.getState();
+    const filterEl = $('#fx-filter');
+    const reverbEl = $('#fx-reverb');
+    const speciesEl = $('#fx-species');
+    const filterVal = $('#fx-filter-val');
+    const reverbVal = $('#fx-reverb-val');
+    const speciesVal = $('#fx-species-val');
+    const freezeBtn = $('#fx-freeze');
+
+    if (filterEl && document.activeElement !== filterEl) filterEl.value = String(st.baselines.filter);
+    if (reverbEl && document.activeElement !== reverbEl) reverbEl.value = String(st.baselines.reverb);
+    if (speciesEl && document.activeElement !== speciesEl) speciesEl.value = String(clamp(st.baselines.species, 0, 1));
+
+    if (filterVal) {
+      if (st.filter.bypassed) filterVal.textContent = 'BYPASS';
+      else if (st.filter.mode === 'highpass') filterVal.textContent = 'HPF ' + formatHz(st.filter.hpHz);
+      else filterVal.textContent = 'LPF ' + formatHz(st.filter.lpHz);
+    }
+    if (reverbVal) {
+      reverbVal.textContent = Math.round(st.effective.reverb * 100) + '%';
+    }
+    if (speciesVal) {
+      speciesVal.textContent = st.speciesName + ' ' + Math.round(Math.abs(st.effective.species) * 100) + '%';
+    }
+    if (freezeBtn) {
+      freezeBtn.setAttribute('aria-pressed', String(st.freeze.active));
+    }
   }
 
   function ringOut() {
@@ -611,8 +644,14 @@ function boot() {
     const grown = clamp(growT / 6, 0, 1.2);
     const stepN = Math.floor(T * 8);
 
-    // Echo trail layers
-    const echoAmt = 0.28 + 0.35 * spec.mid;
+    const fxSt = decks && decks.fx ? decks.fx.getState() : null;
+    const fxIntensity = fxSt ? clamp(Math.abs(fxSt.effective.species) + fxSt.effective.spread * 0.7, 0, 1) : 0;
+    const fxSpread = fxSt ? fxSt.effective.spread : 0;
+    const fxFreeze = fxSt ? fxSt.effective.freeze : 0;
+    const fxReverb = fxSt ? fxSt.effective.reverb : 0;
+
+    // Echo trail layers (amplified by mid energy, Reverb send, and Freeze wash)
+    const echoAmt = 0.28 + 0.35 * spec.mid + 0.26 * fxReverb + 0.32 * fxFreeze;
     layers[0][0] = 0.18; layers[0][1] = 1.08; layers[0][2] = 0.28 * echoAmt;
     layers[1][0] = 0.36; layers[1][1] = 1.24; layers[1][2] = 0.20 * echoAmt;
     layers[2][0] = 0.60; layers[2][1] = 1.52; layers[2][2] = 0.14 * echoAmt;
@@ -652,12 +691,12 @@ function boot() {
       shownMetal.tubeW = (q.tubeW || 0.03) * (1 + 0.45 * kickEnv);
       shownMetal.softbox = (q.soft || 0) * flick;
       shownMetal.panelL = q.panel || 0;
-      shownMetal.size = 1 + 0.04 * spec.sub;
+      shownMetal.size = 1 + 0.04 * spec.sub + 0.12 * fxSpread;
       shownMetal.rot = T * 0.045;
       shownMetal.hum = 0.004 * spec.sub + 0.003 * spec.low + 0.0018 * spec.mid;
       humSpec[0] = clamp(spec.mid * 0.75 + spec.air * 0.85, 0, 1);
       humSpec[1] = humPhase;
-      shownMetal.swell = 0.05 + 0.06 * spec.low + 0.04 * spec.mid;
+      shownMetal.swell = 0.05 + 0.06 * spec.low + 0.04 * spec.mid + 0.04 * fxIntensity;
       shownMetal.rim = 0.96;
       shownMetal.rimW = 0.14 + 0.50 * kickEnv;
       shown.metal = shownMetal;
@@ -673,14 +712,14 @@ function boot() {
       sb.t = T;
       sb.flowT = flowT;
       sb.idle = 0.025 * kickEnv + 0.015 * spec.sub;
-      sb.zoom = 0.80;
+      sb.zoom = 0.80 * (1 + 0.14 * fxSpread);
       sb.focus = 1;
       sb.sq = v.sq;
       sb.flesh = L.trace ? 0 : v.flesh;
       sb.alarm = L.trace ? 0 : v.alarm;
       sb.step19 = stepN % 361;
       sb.dim = L.trace ? 1 : v.dim + 0.35 * kickEnv * v.alarm;
-      sb.noise = clamp(0.014 + 0.055 * spec.low + 0.032 * spec.air + 0.025 * spec.sub, 0, 0.28) * (L.trace ? 0.3 : 1);
+      sb.noise = clamp(0.014 + 0.055 * spec.low + 0.032 * spec.air + 0.025 * spec.sub + 0.022 * fxIntensity, 0, 0.28) * (L.trace ? 0.3 : 1);
       sb.water = v.water;
       sb.limbs = v.limbs;
       sb.veil = v.veil;
@@ -688,7 +727,7 @@ function boot() {
       sb.edge = L.trace ? 0 : 0.95;
       sb.edgeW = 0.010 + 0.060 * kickEnv;
       sb.gloss = v.gloss;
-      sb.flow = v.flow * (0.7 + 0.65 * spec.mid + 0.55 * spec.air);
+      sb.flow = v.flow * (0.7 + 0.72 * spec.mid + 0.58 * spec.air + 0.35 * fxIntensity);
       sb.rings = v.rings;
       sb.rays = v.rays;
       sb.dots = v.dots;
@@ -700,8 +739,8 @@ function boot() {
       sb.tail = v.tail;
       sb.grow = 0.05 + 0.08 * spec.low;
       sb.spin = 0;
-      sb.trail = v.trail;
-      sb.glow = v.glow * (1 + 0.45 * spec.air);
+      sb.trail = v.trail * (1 + 0.32 * spec.mid + 0.25 * fxFreeze);
+      sb.glow = v.glow * (1 + 0.85 * spec.air + 0.25 * spec.mid + 0.35 * fxIntensity);
       sb.bolt = 0;
       sb.head = 2;
       sb.trace = v.trace;
@@ -773,7 +812,12 @@ function boot() {
     uiTick += dt;
     if (uiTick >= 0.15) {
       uiTick = 0;
+      if (decks && decks.fx) {
+        const m = decks.getMasterState();
+        if (m && Number.isFinite(m.masterBpm) && m.masterBpm > 0) decks.fx.setBpm(m.masterBpm);
+      }
       renderDeckUi();
+      renderFxUi();
     }
 
     if (raw > 0.25) return;
@@ -822,6 +866,95 @@ function boot() {
     renderDeckUi();
     return res;
   }
+
+  // ---- Master FX Sliders & Momentary Freeze / Wash Controls ----
+  let freezeHeld = false;
+  function engageFreeze() {
+    if (!decks || !decks.fx || freezeHeld) return;
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    freezeHeld = true;
+    decks.fx.setFreeze(true);
+    renderFxUi();
+    say('Freeze / Wash held');
+  }
+  function releaseFreeze() {
+    if (!decks || !decks.fx || !freezeHeld) return;
+    freezeHeld = false;
+    const mix = decks.getMixState();
+    const q = decks.getNextQuantizedTime(mix.primary, 'beat');
+    const releaseWhen = q && q.ctxTime !== null ? q.ctxTime : undefined;
+    decks.fx.setFreeze(false, { when: releaseWhen });
+    renderFxUi();
+    say('Freeze released');
+  }
+
+  const fxFilterEl = $('#fx-filter');
+  const fxReverbEl = $('#fx-reverb');
+  const fxSpeciesEl = $('#fx-species');
+  if (fxFilterEl) {
+    fxFilterEl.addEventListener('input', () => {
+      if (!decks || !decks.fx) return;
+      decks.fx.setBaselines({ filter: Number(fxFilterEl.value) });
+      renderFxUi();
+    });
+    fxFilterEl.addEventListener('dblclick', () => {
+      if (!decks || !decks.fx) return;
+      fxFilterEl.value = '0';
+      decks.fx.setBaselines({ filter: 0 });
+      renderFxUi();
+    });
+  }
+  if (fxReverbEl) {
+    fxReverbEl.addEventListener('input', () => {
+      if (!decks || !decks.fx) return;
+      decks.fx.setBaselines({ reverb: Number(fxReverbEl.value) });
+      renderFxUi();
+    });
+    fxReverbEl.addEventListener('dblclick', () => {
+      if (!decks || !decks.fx) return;
+      fxReverbEl.value = '0';
+      decks.fx.setBaselines({ reverb: 0 });
+      renderFxUi();
+    });
+  }
+  if (fxSpeciesEl) {
+    fxSpeciesEl.addEventListener('input', () => {
+      if (!decks || !decks.fx) return;
+      decks.fx.setBaselines({ species: Number(fxSpeciesEl.value) });
+      renderFxUi();
+    });
+    fxSpeciesEl.addEventListener('dblclick', () => {
+      if (!decks || !decks.fx) return;
+      fxSpeciesEl.value = '0';
+      decks.fx.setBaselines({ species: 0 });
+      renderFxUi();
+    });
+  }
+
+  const fxFreezeBtn = $('#fx-freeze');
+  if (fxFreezeBtn) {
+    fxFreezeBtn.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      try { fxFreezeBtn.setPointerCapture(e.pointerId); } catch (_) {}
+      engageFreeze();
+    });
+    fxFreezeBtn.addEventListener('pointerup', () => releaseFreeze());
+    fxFreezeBtn.addEventListener('pointercancel', () => releaseFreeze());
+    fxFreezeBtn.addEventListener('blur', () => releaseFreeze());
+  }
+
+  const fxResetBtn = $('#fx-reset');
+  if (fxResetBtn) {
+    fxResetBtn.addEventListener('click', () => {
+      if (!decks || !decks.fx) return;
+      decks.fx.setBaselines({ filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 });
+      freezeHeld = false;
+      renderFxUi();
+      say('FX baselines reset');
+    });
+  }
+
+  addEventListener('blur', () => releaseFreeze());
 
   // ---- UI Event Wiring ----
   const mixAdvanceBtn = $('#mix-advance-btn');
@@ -1025,7 +1158,7 @@ function boot() {
   addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = e.target && e.target.tagName;
-    if (tag === 'INPUT' && e.target.type !== 'button') return;
+    if (tag === 'INPUT' && e.target.type !== 'button' && e.target.type !== 'range') return;
 
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -1050,6 +1183,8 @@ function boot() {
       setTone(now.neg ? 0 : 1);
     } else if (k === 'h') {
       toggleHud();
+    } else if (k === 'f') {
+      if (!e.repeat) engageFreeze();
     } else if (k === 'm') {
       if (decks) {
         decks.setMuted(!decks.muted);
@@ -1063,6 +1198,12 @@ function boot() {
         decks.togglePlay(decks.getMixState().primary);
         renderDeckUi();
       }
+    }
+  });
+
+  addEventListener('keyup', e => {
+    if (e.key && e.key.toLowerCase() === 'f') {
+      releaseFreeze();
     }
   });
 
@@ -1080,6 +1221,7 @@ function boot() {
     fit();
   }
   markUi();
+  renderFxUi();
   loadDemoTracks();
   warmFields();
   requestAnimationFrame(loop);
@@ -1088,9 +1230,11 @@ function boot() {
     E,
     ctx,
     decks,
+    fx: decks ? decks.fx : null,
     waveform,
     setJumpPreview,
     Beatgrid: window.Beatgrid,
+    SpeciesFX: window.SpeciesFX,
     Waveform: window.Waveform,
     gel,
     morph,
@@ -1102,6 +1246,9 @@ function boot() {
     setReading,
     setTone,
     toggleHud,
+    renderFxUi,
+    engageFreeze,
+    releaseFreeze,
     loadDemoTracks,
     handleFileLoad,
     advanceMixStage: handleAdvanceMixStage,

@@ -1,0 +1,776 @@
+/* fx.js
+   Single global Species Master FX bus for VJ-005 / Gesture DJ.
+   Positioned downstream of per-deck Bass-Swap EQ and upstream of Master peak
+   limiting & spectral analysis:
+     Deck A + Deck B -> Master Bipolar Filter -> Species Coloration & Parallel
+     Reverb/Dub Send -> Peak Limiter/Soft Clipper -> Analyser -> Destination
+   All six Species remain clean/transparent at neutral controls, vividly distinct
+   under modulation, click-free via smooth automation ramps, and guarded by strict
+   sub-unity feedback ceilings (< 0.92). */
+(function () {
+  'use strict';
+
+  const SPECIES = ['Aurelia', 'Corona', 'Specimen', 'Alarm', 'Chrysaora', 'Phyllorhiza'];
+  const MAX_FEEDBACK = 0.90;
+  const MAX_COMB_FEEDBACK = 0.84;
+  const FILTER_DEADBAND = 0.06;
+  const HP_NEUTRAL_HZ = 20;
+  const LP_NEUTRAL_HZ = 20000;
+  const Q_NEUTRAL = 0.707;
+  const FILTER_TAU = 0.032;
+  const PARAM_TAU = 0.045;
+  const SPECIES_XFADE_TAU = 0.06;
+  const DUB_TAP_XFADE_SEC = 0.045;
+
+  const PROFILES = [
+    {
+      id: 0,
+      name: 'Aurelia',
+      role: 'Airy high-harmonic sheen + crystalline long-tail shimmer reverb',
+      dubLpHz: 5200,
+      reverbLpHz: 11500,
+      dubFbBias: 0.38,
+    },
+    {
+      id: 1,
+      name: 'Corona',
+      role: 'Warm analog saturation + sub-resonant warmth & dark echo',
+      dubLpHz: 1350,
+      reverbLpHz: 2600,
+      dubFbBias: 0.44,
+    },
+    {
+      id: 2,
+      name: 'Specimen',
+      role: 'Tight transient framing + subtle crisp bit-grain clarity',
+      dubLpHz: 3400,
+      reverbLpHz: 5400,
+      dubFbBias: 0.24,
+    },
+    {
+      id: 3,
+      name: 'Alarm',
+      role: 'High-resonance bandpass sweep + beat-synced dub delay throws',
+      dubLpHz: 2800,
+      reverbLpHz: 4600,
+      dubFbBias: 0.56,
+    },
+    {
+      id: 4,
+      name: 'Chrysaora',
+      role: 'Wide stereo detuned chorus/phaser + electric high-frequency sparkle',
+      dubLpHz: 4200,
+      reverbLpHz: 8200,
+      dubFbBias: 0.36,
+    },
+    {
+      id: 5,
+      name: 'Phyllorhiza',
+      role: 'Metallic comb/flanger coloration + deep room ambience',
+      dubLpHz: 2200,
+      reverbLpHz: 3600,
+      dubFbBias: 0.42,
+    },
+  ];
+
+  function clamp(x, a, b) {
+    return Math.max(a, Math.min(b, x));
+  }
+
+  function clampFeedback(val, ceiling) {
+    const cap = Math.min(MAX_FEEDBACK, ceiling !== undefined ? ceiling : MAX_FEEDBACK);
+    return clamp(val, 0, cap);
+  }
+
+  function rng(seed) {
+    let a = (seed * 2654435761) >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function hold(param, t) {
+    if (!param) return;
+    if (typeof param.cancelAndHoldAtTime === 'function') {
+      param.cancelAndHoldAtTime(t);
+    } else if (typeof param.cancelScheduledValues === 'function') {
+      param.cancelScheduledValues(t);
+      if (typeof param.setValueAtTime === 'function') {
+        param.setValueAtTime(param.value, t);
+      }
+    }
+  }
+
+  function smoothTo(param, target, atTime, tau) {
+    if (!param) return;
+    if (typeof param.setTargetAtTime === 'function') {
+      param.setTargetAtTime(target, atTime, Math.max(0.004, tau));
+    } else if (typeof param.setValueAtTime === 'function') {
+      param.setValueAtTime(target, atTime);
+    } else {
+      param.value = target;
+    }
+  }
+
+  function readParam(param, atTime, fallback) {
+    if (!param) return fallback;
+    if (typeof param.valueAt === 'function') return param.valueAt(atTime);
+    return Number.isFinite(param.value) ? param.value : fallback;
+  }
+
+  function makeTanhCurve(drive, asymmetric) {
+    const n = 1025;
+    const curve = new Float32Array(n);
+    const norm = Math.tanh(drive);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      const shaped = asymmetric ? x * drive + 0.12 * x * x * drive : x * drive;
+      curve[i] = Math.tanh(shaped) / norm;
+    }
+    return curve;
+  }
+
+  function makeTapeSatCurve(k) {
+    const n = 1025;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      curve[i] = Math.tanh(x * k) / k;
+    }
+    return curve;
+  }
+
+  function makeGrainCurve(steps) {
+    const n = 2049;
+    const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = (i * 2) / (n - 1) - 1;
+      const q = Math.round(x * steps) / steps;
+      curve[i] = 0.65 * q + 0.35 * x;
+    }
+    return curve;
+  }
+
+  function makeReverbIR(ctx, durSec, seed, bright) {
+    const sr = ctx.sampleRate || 48000;
+    const len = Math.max(1, Math.round(durSec * sr));
+    const buf = ctx.createBuffer(2, len, sr);
+    const R = rng(seed);
+    const pole = a => 1 - Math.pow(1 - a, 48000 / sr);
+    const hpK = pole(bright ? 0.012 : 0.0045);
+    const decayRate = bright ? 1.15 : 1.75;
+
+    for (let ch = 0; ch < 2; ch++) {
+      const d = buf.getChannelData(ch);
+      let lp = 0;
+      let hp = 0;
+      for (let i = 0; i < len; i++) {
+        const t = i / sr;
+        const k = pole((bright ? 0.62 : 0.34) * Math.exp(-t * (bright ? 0.55 : 1.25)) + (bright ? 0.14 : 0.02));
+        const white = R() * 2 - 1;
+        lp += (white - lp) * k;
+        hp += (lp - hp) * hpK;
+        const env = Math.exp(-t * decayRate) * Math.min(1, t / 0.014);
+        d[i] = (lp - hp) * env;
+      }
+    }
+    return buf;
+  }
+
+  function computeBipolarFilter(val) {
+    const f = clamp(val || 0, -1, 1);
+    if (Math.abs(f) <= FILTER_DEADBAND) {
+      return { mode: 'bypass', bypassed: true, hpHz: HP_NEUTRAL_HZ, lpHz: LP_NEUTRAL_HZ, hpQ: Q_NEUTRAL, lpQ: Q_NEUTRAL };
+    }
+    if (f > 0) {
+      const u = clamp((f - FILTER_DEADBAND) / (1 - FILTER_DEADBAND), 0, 1);
+      const hpHz = 45 * Math.pow(4800 / 45, Math.pow(u, 1.15));
+      const hpQ = Q_NEUTRAL + 2.4 * Math.pow(u, 1.3);
+      return { mode: 'highpass', bypassed: false, hpHz, lpHz: LP_NEUTRAL_HZ, hpQ, lpQ: Q_NEUTRAL };
+    }
+    const u = clamp((-f - FILTER_DEADBAND) / (1 - FILTER_DEADBAND), 0, 1);
+    const lpHz = 14000 * Math.pow(160 / 14000, Math.pow(u, 1.1));
+    const lpQ = Q_NEUTRAL + 2.8 * Math.pow(u, 1.3);
+    return { mode: 'lowpass', bypassed: false, hpHz: HP_NEUTRAL_HZ, lpHz, hpQ: Q_NEUTRAL, lpQ };
+  }
+
+  function make(ctx, opts) {
+    if (!ctx) throw new TypeError('SpeciesFX.make requires an AudioContext');
+    const o = opts || {};
+
+    const G = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
+    const F = (type, freq, q, gainDb) => {
+      const b = ctx.createBiquadFilter();
+      b.type = type;
+      b.frequency.value = freq;
+      b.Q.value = q !== undefined ? q : Q_NEUTRAL;
+      if (gainDb !== undefined && b.gain) b.gain.value = gainDb;
+      return b;
+    };
+
+    // ---- Stage 1: Input -> Master Bipolar Filter -> Freeze HPF ----
+    const input = G(1);
+    const masterHP = F('highpass', HP_NEUTRAL_HZ, Q_NEUTRAL);
+    const masterLP = F('lowpass', LP_NEUTRAL_HZ, Q_NEUTRAL);
+    const freezeHP = F('highpass', HP_NEUTRAL_HZ, Q_NEUTRAL);
+    const dryGain = G(1);
+    const output = G(1);
+
+    input.connect(masterHP);
+    masterHP.connect(masterLP);
+    masterLP.connect(freezeHP);
+    freezeHP.connect(dryGain);
+    dryGain.connect(output);
+
+    // ---- Stage 2: Parallel Master Reverb & Tempo-Synced Dual-Tap Dub Delay ----
+    const reverbSend = G(0);
+    const reverbHP = F('highpass', 210, 0.55);
+    const mainConvolver = ctx.createConvolver();
+    mainConvolver.normalize = true;
+    mainConvolver.buffer = makeReverbIR(ctx, 2.8, 91, false);
+    const reverbToneLP = F('lowpass', 8500, 0.5);
+    const reverbReturn = G(0.88);
+    freezeHP.connect(reverbSend);
+    reverbSend.connect(reverbHP);
+    reverbHP.connect(mainConvolver);
+    mainConvolver.connect(reverbToneLP);
+    reverbToneLP.connect(reverbReturn);
+    reverbReturn.connect(output);
+
+    let bpm = clamp(Number.isFinite(o.bpm) ? o.bpm : 120, 40, 240);
+    let dubDelaySec = clamp((60 / bpm) * 0.75, 0.08, 1.5);
+    let activeDubTap = 0;
+
+    const dubSend = G(0);
+    const dubIn = G(1);
+    const dubDelayA = ctx.createDelay(2.0);
+    const dubDelayB = ctx.createDelay(2.0);
+    dubDelayA.delayTime.value = dubDelaySec;
+    dubDelayB.delayTime.value = dubDelaySec;
+    const dubTapGainA = G(1);
+    const dubTapGainB = G(0);
+    const dubSum = G(1);
+    const dubHP = F('highpass', 180, 0.55);
+    const dubLP = F('lowpass', 3200, 0.5);
+    const dubSat = ctx.createWaveShaper();
+    dubSat.curve = makeTapeSatCurve(1.55);
+    dubSat.oversample = '2x';
+    const dubFbGain = G(0.35);
+    const dubPan = ctx.createStereoPanner();
+    dubPan.pan.value = -0.25;
+    const dubReturn = G(0.82);
+    const dubToReverb = G(0.24);
+
+    freezeHP.connect(dubSend);
+    dubSend.connect(dubIn);
+    dubIn.connect(dubDelayA);
+    dubDelayA.connect(dubTapGainA);
+    dubTapGainA.connect(dubSum);
+    dubIn.connect(dubDelayB);
+    dubDelayB.connect(dubTapGainB);
+    dubTapGainB.connect(dubSum);
+    dubSum.connect(dubHP);
+    dubHP.connect(dubLP);
+    dubLP.connect(dubSat);
+    dubSat.connect(dubFbGain);
+    dubFbGain.connect(dubIn);
+    dubLP.connect(dubPan);
+    dubPan.connect(dubReturn);
+    dubReturn.connect(output);
+    dubReturn.connect(dubToReverb);
+    dubToReverb.connect(reverbHP);
+
+    // ---- Stage 3: Six Distinct Species Master Coloration Branches ----
+
+    // 0: Aurelia — Airy high-harmonic sheen + crystalline long-tail shimmer reverb
+    const aureliaShelf = F('highshelf', 3800, 0.7, 0);
+    const aureliaAir = F('peaking', 7800, 1.2, 0);
+    const aureliaExciterHP = F('highpass', 2400, 0.6);
+    const aureliaExciter = ctx.createWaveShaper();
+    aureliaExciter.curve = makeTanhCurve(1.45, true);
+    aureliaExciter.oversample = '2x';
+    const aureliaWetGain = G(0);
+    const aureliaShimmerSend = G(0);
+    const shimmerHP = F('highpass', 1200, 0.6);
+    const shimmerConvolver = ctx.createConvolver();
+    shimmerConvolver.normalize = true;
+    shimmerConvolver.buffer = makeReverbIR(ctx, 3.2, 137, true);
+    const shimmerReturn = G(0.9);
+    freezeHP.connect(aureliaShelf);
+    aureliaShelf.connect(aureliaAir);
+    aureliaAir.connect(aureliaExciterHP);
+    aureliaExciterHP.connect(aureliaExciter);
+    aureliaExciter.connect(aureliaWetGain);
+    aureliaWetGain.connect(output);
+    aureliaAir.connect(aureliaShimmerSend);
+    aureliaShimmerSend.connect(shimmerHP);
+    shimmerHP.connect(shimmerConvolver);
+    shimmerConvolver.connect(shimmerReturn);
+    shimmerReturn.connect(output);
+
+    // 1: Corona — Warm analog saturation + sub-resonant warmth & dark echo
+    const coronaWarmLow = F('lowshelf', 115, 0.75, 0);
+    const coronaSubRes = F('peaking', 92, 1.8, 0);
+    const coronaDriveGain = G(1.0);
+    const coronaSat = ctx.createWaveShaper();
+    coronaSat.curve = makeTanhCurve(2.2, true);
+    coronaSat.oversample = '2x';
+    const coronaToneLP = F('lowpass', 5200, 0.65);
+    const coronaWetGain = G(0);
+    freezeHP.connect(coronaWarmLow);
+    coronaWarmLow.connect(coronaSubRes);
+    coronaSubRes.connect(coronaDriveGain);
+    coronaDriveGain.connect(coronaSat);
+    coronaSat.connect(coronaToneLP);
+    coronaToneLP.connect(coronaWetGain);
+    coronaWetGain.connect(output);
+
+    // 2: Specimen — Tight transient framing + subtle crisp bit-grain clarity
+    const specimenFrameHP = F('highpass', 150, 0.85);
+    const specimenPresence = F('peaking', 3200, 1.5, 0);
+    const specimenGrainShaper = ctx.createWaveShaper();
+    specimenGrainShaper.curve = makeGrainCurve(22);
+    specimenGrainShaper.oversample = 'none';
+    const specimenGrainLP = F('lowpass', 8800, 0.65);
+    const specimenWetGain = G(0);
+    freezeHP.connect(specimenFrameHP);
+    specimenFrameHP.connect(specimenPresence);
+    specimenPresence.connect(specimenGrainShaper);
+    specimenGrainShaper.connect(specimenGrainLP);
+    specimenGrainLP.connect(specimenWetGain);
+    specimenWetGain.connect(output);
+
+    // 3: Alarm — High-resonance bandpass sweep + beat-synced dub delay throws
+    const alarmBandpass = F('bandpass', 1200, 2.2);
+    const alarmWetGain = G(0);
+    const alarmDubThrowSend = G(0);
+    freezeHP.connect(alarmBandpass);
+    alarmBandpass.connect(alarmWetGain);
+    alarmWetGain.connect(output);
+    alarmBandpass.connect(alarmDubThrowSend);
+    alarmDubThrowSend.connect(dubIn);
+
+    // 4: Chrysaora — Wide stereo detuned chorus/phaser + electric high-frequency sparkle
+    const chorusDelayL = ctx.createDelay(0.1);
+    const chorusDelayR = ctx.createDelay(0.1);
+    chorusDelayL.delayTime.value = 0.011;
+    chorusDelayR.delayTime.value = 0.017;
+    const chorusLfoL = ctx.createOscillator();
+    const chorusLfoR = ctx.createOscillator();
+    chorusLfoL.type = 'sine';
+    chorusLfoR.type = 'triangle';
+    chorusLfoL.frequency.value = 0.65;
+    chorusLfoR.frequency.value = 0.83;
+    const chorusDepthL = G(0.0022);
+    const chorusDepthR = G(0.0028);
+    chorusLfoL.connect(chorusDepthL);
+    chorusDepthL.connect(chorusDelayL.delayTime);
+    chorusLfoR.connect(chorusDepthR);
+    chorusDepthR.connect(chorusDelayR.delayTime);
+    chorusLfoL.start();
+    chorusLfoR.start();
+
+    const chorusPanL = ctx.createStereoPanner();
+    const chorusPanR = ctx.createStereoPanner();
+    chorusPanL.pan.value = -0.65;
+    chorusPanR.pan.value = 0.65;
+    const chrysaoraPhaser = F('allpass', 1500, 1.8);
+    const chrysaoraSparkle = F('highshelf', 6200, 0.7, 0);
+    const chrysaoraWetGain = G(0);
+
+    freezeHP.connect(chrysaoraPhaser);
+    chrysaoraPhaser.connect(chrysaoraSparkle);
+    chrysaoraSparkle.connect(chorusDelayL);
+    chrysaoraSparkle.connect(chorusDelayR);
+    chorusDelayL.connect(chorusPanL);
+    chorusDelayR.connect(chorusPanR);
+    chorusPanL.connect(chrysaoraWetGain);
+    chorusPanR.connect(chrysaoraWetGain);
+    chrysaoraWetGain.connect(output);
+
+    // 5: Phyllorhiza — Metallic comb/flanger coloration + deep room ambience
+    const combIn = G(1);
+    const combDelay = ctx.createDelay(0.08);
+    combDelay.delayTime.value = 0.011;
+    const combLfo = ctx.createOscillator();
+    combLfo.type = 'sine';
+    combLfo.frequency.value = 0.28;
+    const combLfoDepth = G(0.0025);
+    combLfo.connect(combLfoDepth);
+    combLfoDepth.connect(combDelay.delayTime);
+    combLfo.start();
+    const combDampLP = F('lowpass', 4200, 0.6);
+    const combFbGain = G(0);
+    const combWetGain = G(0);
+
+    freezeHP.connect(combIn);
+    combIn.connect(combDelay);
+    combDelay.connect(combDampLP);
+    combDampLP.connect(combFbGain);
+    combFbGain.connect(combIn);
+    combDampLP.connect(combWetGain);
+    combWetGain.connect(output);
+
+    let species = clamp((o.species || 0) | 0, 0, SPECIES.length - 1);
+    let lastFreezeAmt = 0;
+    const baselines = { filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 };
+    const offsets = { filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 };
+
+    function getEffective() {
+      return {
+        filter: clamp(baselines.filter + offsets.filter, -1, 1),
+        reverb: clamp(baselines.reverb + offsets.reverb, 0, 1),
+        species: clamp(baselines.species + offsets.species, -1, 1),
+        spread: clamp(baselines.spread + offsets.spread, 0, 1),
+        freeze: clamp(baselines.freeze + offsets.freeze, 0, 1),
+      };
+    }
+
+    function applyAll(applyOpts) {
+      const ao = applyOpts || {};
+      const at = ao.when !== undefined ? Math.max(ctx.currentTime, ao.when) : ctx.currentTime;
+      const eff = getEffective();
+      const prof = PROFILES[species];
+      const freezeAmt = eff.freeze;
+      const releasingFreeze = freezeAmt < lastFreezeAmt - 1e-4;
+      lastFreezeAmt = freezeAmt;
+
+      // 1. Master Bipolar Filter
+      const bf = computeBipolarFilter(eff.filter);
+      smoothTo(masterHP.frequency, bf.hpHz, at, FILTER_TAU);
+      smoothTo(masterHP.Q, bf.hpQ, at, FILTER_TAU);
+      smoothTo(masterLP.frequency, bf.lpHz, at, FILTER_TAU);
+      smoothTo(masterLP.Q, bf.lpQ, at, FILTER_TAU);
+
+      // 1b. Momentary Freeze / Wash Low-End Attenuation & Slam-Back
+      const freezeHpTarget = freezeAmt > 0.005
+        ? HP_NEUTRAL_HZ * Math.pow(540 / HP_NEUTRAL_HZ, freezeAmt)
+        : HP_NEUTRAL_HZ;
+      const freezeQTarget = Q_NEUTRAL + 1.15 * freezeAmt;
+      const freezeTau = releasingFreeze ? 0.025 : 0.085;
+      smoothTo(freezeHP.frequency, freezeHpTarget, at, freezeTau);
+      smoothTo(freezeHP.Q, freezeQTarget, at, freezeTau);
+
+      // 2. Species Intensity & Bipolar Tone Bias
+      const intensity = clamp(Math.abs(eff.species) + eff.spread * 0.85, 0, 1);
+      const toneBias = eff.species; // [-1 (deep/dark), +1 (crisp/bright)]
+      const brightNorm = 0.5 + 0.5 * toneBias; // [0..1]
+
+      // 3. Dry level (unity at neutral, balanced under heavy coloration, attenuated during Freeze)
+      const baseDry = clamp(1 - 0.24 * intensity, 0.62, 1);
+      const dryTarget = clamp(baseDry * (1 - 0.62 * freezeAmt), 0.30, 1);
+      const dryTau = releasingFreeze ? 0.025 : (freezeAmt > 0.01 ? 0.075 : PARAM_TAU);
+      smoothTo(dryGain.gain, dryTarget, at, dryTau);
+
+      // 4. Six Species coloration branches (only active Species engages; others crossfade smoothly to 0)
+      const wAurelia = species === 0 ? intensity : 0;
+      const wCorona = species === 1 ? intensity : 0;
+      const wSpecimen = species === 2 ? intensity : 0;
+      const wAlarm = species === 3 ? intensity : 0;
+      const wChrysaora = species === 4 ? intensity : 0;
+      const wPhyllo = species === 5 ? intensity : 0;
+
+      // 0: Aurelia
+      smoothTo(aureliaWetGain.gain, 0.52 * wAurelia, at, SPECIES_XFADE_TAU);
+      smoothTo(aureliaShimmerSend.gain, 0.64 * wAurelia, at, SPECIES_XFADE_TAU);
+      smoothTo(aureliaShelf.gain, (3.5 + 7.5 * brightNorm) * wAurelia, at, PARAM_TAU);
+      smoothTo(aureliaAir.gain, (2.0 + 5.5 * brightNorm) * wAurelia, at, PARAM_TAU);
+
+      // 1: Corona
+      smoothTo(coronaWetGain.gain, 0.68 * wCorona, at, SPECIES_XFADE_TAU);
+      smoothTo(coronaDriveGain.gain, 1.0 + (1.6 + 0.6 * (1 - brightNorm)) * wCorona, at, PARAM_TAU);
+      smoothTo(coronaWarmLow.gain, (3.0 + 5.5 * (1 - brightNorm)) * wCorona, at, PARAM_TAU);
+      smoothTo(coronaSubRes.gain, (1.5 + 4.0 * (1 - brightNorm)) * wCorona, at, PARAM_TAU);
+      smoothTo(coronaToneLP.frequency, 2200 + 3600 * brightNorm, at, PARAM_TAU);
+
+      // 2: Specimen
+      smoothTo(specimenWetGain.gain, 0.54 * wSpecimen, at, SPECIES_XFADE_TAU);
+      smoothTo(specimenFrameHP.frequency, 140 + 160 * brightNorm, at, PARAM_TAU);
+      smoothTo(specimenPresence.gain, (2.5 + 6.0 * brightNorm) * wSpecimen, at, PARAM_TAU);
+      smoothTo(specimenGrainLP.frequency, 6800 + 4400 * brightNorm, at, PARAM_TAU);
+
+      // 3: Alarm
+      smoothTo(alarmWetGain.gain, 0.76 * wAlarm, at, SPECIES_XFADE_TAU);
+      smoothTo(alarmDubThrowSend.gain, 0.72 * wAlarm, at, SPECIES_XFADE_TAU);
+      const alarmHz = 420 * Math.pow(3600 / 420, brightNorm);
+      smoothTo(alarmBandpass.frequency, alarmHz, at, PARAM_TAU);
+      smoothTo(alarmBandpass.Q, 2.2 + 6.8 * wAlarm, at, PARAM_TAU);
+
+      // 4: Chrysaora
+      smoothTo(chrysaoraWetGain.gain, 0.66 * wChrysaora, at, SPECIES_XFADE_TAU);
+      const panSpread = clamp(0.55 + 0.40 * clamp(eff.spread + 0.35 * wChrysaora, 0, 1), 0.55, 0.96);
+      smoothTo(chorusPanL.pan, -panSpread, at, PARAM_TAU);
+      smoothTo(chorusPanR.pan, panSpread, at, PARAM_TAU);
+      smoothTo(chorusDepthL.gain, 0.0012 + 0.0042 * wChrysaora, at, PARAM_TAU);
+      smoothTo(chorusDepthR.gain, 0.0016 + 0.0048 * wChrysaora, at, PARAM_TAU);
+      smoothTo(chrysaoraPhaser.frequency, 1000 + 1800 * brightNorm, at, PARAM_TAU);
+      smoothTo(chrysaoraSparkle.gain, (2.5 + 7.0 * brightNorm) * wChrysaora, at, PARAM_TAU);
+
+      // 5: Phyllorhiza
+      smoothTo(combWetGain.gain, 0.64 * wPhyllo, at, SPECIES_XFADE_TAU);
+      const combMs = 0.0065 + 0.011 * (1 - brightNorm);
+      smoothTo(combDelay.delayTime, combMs, at, PARAM_TAU);
+      smoothTo(combLfoDepth.gain, 0.0008 + 0.0032 * wPhyllo, at, PARAM_TAU);
+      const combFb = clampFeedback(wPhyllo > 0.001 ? 0.25 + 0.56 * wPhyllo : 0, MAX_COMB_FEEDBACK);
+      smoothTo(combFbGain.gain, combFb, at, PARAM_TAU);
+
+      // 5. Parallel Reverb & Beat-Synced Dub Delay Bus (augmented cleanly by Freeze / Wash)
+      const extraReverb = 0.46 * wPhyllo + 0.14 * wAurelia;
+      const extraDub = 0.38 * wCorona + 0.52 * wAlarm;
+      const revTarget = clamp(eff.reverb * 0.85 + extraReverb + 0.62 * freezeAmt, 0, 1);
+      const dubTarget = clamp(eff.reverb * 0.58 + extraDub + 0.56 * freezeAmt, 0, 1);
+
+      const sendTau = releasingFreeze ? 0.055 : (freezeAmt > 0.01 ? 0.065 : PARAM_TAU);
+      smoothTo(reverbSend.gain, revTarget, at, sendTau);
+      smoothTo(dubSend.gain, dubTarget, at, sendTau);
+      smoothTo(dubPan.pan, -(0.25 + 0.55 * eff.spread), at, PARAM_TAU);
+      smoothTo(reverbToneLP.frequency, prof.reverbLpHz, at, SPECIES_XFADE_TAU);
+      smoothTo(dubLP.frequency, prof.dubLpHz, at, SPECIES_XFADE_TAU);
+
+      const baseFb = (eff.reverb > 0.005 || extraDub > 0.005)
+        ? prof.dubFbBias + 0.24 * eff.reverb + 0.14 * wAlarm
+        : 0.28;
+      const dubFbRaw = baseFb + 0.56 * freezeAmt;
+      const fbTau = releasingFreeze ? 0.14 : (freezeAmt > 0.01 ? 0.08 : PARAM_TAU);
+      smoothTo(dubFbGain.gain, clampFeedback(dubFbRaw, MAX_FEEDBACK), at, fbTau);
+    }
+
+    function setSpecies(idxOrName, applyOpts) {
+      if (typeof idxOrName === 'string') {
+        const idx = SPECIES.findIndex(s => s.toLowerCase() === idxOrName.toLowerCase());
+        if (idx >= 0) species = idx;
+      } else if (Number.isFinite(idxOrName)) {
+        species = clamp(idxOrName | 0, 0, SPECIES.length - 1);
+      }
+      applyAll(applyOpts);
+      return species;
+    }
+
+    function setBaselines(patch, applyOpts) {
+      if (patch && typeof patch === 'object') {
+        if (Number.isFinite(patch.filter)) baselines.filter = clamp(patch.filter, -1, 1);
+        if (Number.isFinite(patch.reverb)) baselines.reverb = clamp(patch.reverb, 0, 1);
+        if (Number.isFinite(patch.species)) baselines.species = clamp(patch.species, -1, 1);
+        if (Number.isFinite(patch.spread)) baselines.spread = clamp(patch.spread, 0, 1);
+        if (Number.isFinite(patch.freeze)) baselines.freeze = clamp(patch.freeze, 0, 1);
+      }
+      applyAll(applyOpts);
+      return getState();
+    }
+
+    function setGestureOffsets(patch, applyOpts) {
+      if (patch && typeof patch === 'object') {
+        if (Number.isFinite(patch.filter)) offsets.filter = clamp(patch.filter, -1, 1);
+        if (Number.isFinite(patch.reverb)) offsets.reverb = clamp(patch.reverb, 0, 1);
+        if (Number.isFinite(patch.species)) offsets.species = clamp(patch.species, -1, 1);
+        if (Number.isFinite(patch.spread)) offsets.spread = clamp(patch.spread, 0, 1);
+        if (Number.isFinite(patch.freeze)) offsets.freeze = clamp(patch.freeze, 0, 1);
+      }
+      applyAll(applyOpts);
+      return getState();
+    }
+
+    function setFreeze(activeOrAmt, applyOpts) {
+      const val = typeof activeOrAmt === 'boolean'
+        ? (activeOrAmt ? 1 : 0)
+        : clamp(Number(activeOrAmt) || 0, 0, 1);
+      baselines.freeze = val;
+      applyAll(applyOpts);
+      return getState();
+    }
+
+    function setBpm(nextBpm) {
+      if (!Number.isFinite(nextBpm) || nextBpm <= 0) return bpm;
+      const clampedBpm = clamp(nextBpm, 40, 240);
+      const nextDelay = clamp((60 / clampedBpm) * 0.75, 0.08, 1.5);
+      bpm = clampedBpm;
+      if (Math.abs(nextDelay - dubDelaySec) < 0.001) return bpm;
+
+      const t = ctx.currentTime;
+      const prevTap = activeDubTap;
+      const nextTap = 1 - prevTap;
+      const nextDelayNode = nextTap === 0 ? dubDelayA : dubDelayB;
+      const prevGain = prevTap === 0 ? dubTapGainA.gain : dubTapGainB.gain;
+      const nextGain = nextTap === 0 ? dubTapGainA.gain : dubTapGainB.gain;
+
+      // Update inactive tap delay time while silent, then linear crossfade taps cleanly
+      if (typeof nextDelayNode.delayTime.setValueAtTime === 'function') {
+        nextDelayNode.delayTime.setValueAtTime(nextDelay, t);
+      } else {
+        nextDelayNode.delayTime.value = nextDelay;
+      }
+      hold(prevGain, t);
+      hold(nextGain, t);
+      if (typeof prevGain.linearRampToValueAtTime === 'function') {
+        prevGain.linearRampToValueAtTime(0, t + DUB_TAP_XFADE_SEC);
+      } else {
+        prevGain.value = 0;
+      }
+      if (typeof nextGain.linearRampToValueAtTime === 'function') {
+        nextGain.linearRampToValueAtTime(1, t + DUB_TAP_XFADE_SEC);
+      } else {
+        nextGain.value = 1;
+      }
+
+      activeDubTap = nextTap;
+      dubDelaySec = nextDelay;
+      return bpm;
+    }
+
+    function getState(atTime) {
+      const t = atTime !== undefined ? atTime : ctx.currentTime;
+      const eff = getEffective();
+      const hpHz = readParam(masterHP.frequency, t, HP_NEUTRAL_HZ);
+      const lpHz = readParam(masterLP.frequency, t, LP_NEUTRAL_HZ);
+      const bypassed = Math.abs(eff.filter) <= FILTER_DEADBAND;
+      const mode = bypassed ? 'bypass' : (eff.filter > 0 ? 'highpass' : 'lowpass');
+
+      const shimmer = readParam(aureliaShimmerSend.gain, t, 0);
+      const saturation = readParam(coronaWetGain.gain, t, 0);
+      const grain = readParam(specimenWetGain.gain, t, 0);
+      const bandpass = readParam(alarmWetGain.gain, t, 0);
+      const chorus = readParam(chrysaoraWetGain.gain, t, 0);
+      const comb = readParam(combWetGain.gain, t, 0);
+      const aureliaWet = readParam(aureliaWetGain.gain, t, 0);
+
+      const activeWet = [
+        Math.max(aureliaWet, shimmer),
+        saturation,
+        grain,
+        bandpass,
+        chorus,
+        comb,
+      ][species] || 0;
+
+      const dubTotal = Math.max(
+        readParam(dubSend.gain, t, 0),
+        readParam(alarmDubThrowSend.gain, t, 0)
+      );
+
+      return {
+        species,
+        speciesName: SPECIES[species],
+        bpm,
+        dubDelaySec,
+        baselines: Object.assign({}, baselines),
+        offsets: Object.assign({}, offsets),
+        effective: eff,
+        filter: {
+          mode,
+          bypassed,
+          hpHz,
+          lpHz,
+          q: mode === 'highpass' ? readParam(masterHP.Q, t, Q_NEUTRAL) : readParam(masterLP.Q, t, Q_NEUTRAL),
+        },
+        freeze: {
+          active: eff.freeze > 0.01,
+          amount: eff.freeze,
+          hpHz: readParam(freezeHP.frequency, t, HP_NEUTRAL_HZ),
+        },
+        feedback: {
+          dub: readParam(dubFbGain.gain, t, 0),
+          comb: readParam(combFbGain.gain, t, 0),
+          maxCeiling: MAX_FEEDBACK,
+        },
+        wetLevels: {
+          reverb: readParam(reverbSend.gain, t, 0),
+          dub: dubTotal,
+          species: activeWet,
+          shimmer,
+          saturation,
+          grain,
+          bandpass,
+          chorus,
+          comb,
+        },
+        stereoWidth: Math.abs(readParam(chorusPanR.pan, t, 0.55)),
+      };
+    }
+
+    const nodes = {
+      input,
+      output,
+      masterHP,
+      masterLP,
+      freezeHP,
+      dryGain,
+      reverbSend,
+      reverbHP,
+      mainConvolver,
+      reverbToneLP,
+      reverbReturn,
+      dubSend,
+      dubIn,
+      dubDelayA,
+      dubDelayB,
+      dubTapGainA,
+      dubTapGainB,
+      dubHP,
+      dubLP,
+      dubSat,
+      dubFbGain,
+      dubPan,
+      dubReturn,
+      aureliaShelf,
+      aureliaAir,
+      aureliaExciter,
+      aureliaWetGain,
+      aureliaShimmerSend,
+      shimmerConvolver,
+      coronaWarmLow,
+      coronaSubRes,
+      coronaDriveGain,
+      coronaSat,
+      coronaToneLP,
+      coronaWetGain,
+      specimenFrameHP,
+      specimenPresence,
+      specimenGrainShaper,
+      specimenGrainLP,
+      specimenWetGain,
+      alarmBandpass,
+      alarmWetGain,
+      alarmDubThrowSend,
+      chorusDelayL,
+      chorusDelayR,
+      chorusPanL,
+      chorusPanR,
+      chrysaoraPhaser,
+      chrysaoraSparkle,
+      chrysaoraWetGain,
+      combDelay,
+      combDampLP,
+      combFbGain,
+      combWetGain,
+    };
+
+    return {
+      input,
+      output,
+      nodes,
+      setSpecies,
+      setBaselines,
+      setGestureOffsets,
+      setFreeze,
+      setBpm,
+      getState,
+      get species() { return species; },
+      get speciesName() { return SPECIES[species]; },
+      get bpm() { return bpm; },
+    };
+  }
+
+  const api = {
+    SPECIES,
+    PROFILES,
+    MAX_FEEDBACK,
+    FILTER_DEADBAND,
+    make,
+  };
+
+  if (typeof window !== 'undefined') window.SpeciesFX = api;
+  if (typeof module !== 'undefined') module.exports = api;
+})();

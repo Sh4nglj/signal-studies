@@ -38,6 +38,18 @@
     return null;
   }
 
+  function resolveFxModule(injected) {
+    if (injected === false) return null;
+    if (injected && typeof injected.make === 'function') return injected;
+    if (typeof window !== 'undefined' && window.SpeciesFX) return window.SpeciesFX;
+    if (typeof require === 'function') {
+      try {
+        return require('./fx.js');
+      } catch (_) {}
+    }
+    return null;
+  }
+
   function clamp(x, a, b) {
     return Math.max(a, Math.min(b, x));
   }
@@ -105,7 +117,7 @@
     const defaultQuantize = o.quantize === 'bar' ? 'bar' : 'beat';
     const defaultClearBars = o.clearOldBars !== undefined ? clamp(o.clearOldBars, 2, 4) : DEFAULT_CLEAR_BARS;
 
-    // Master safety chain (clean seam: Ticket #15 inserts Bipolar Filter + Species FX at masterIn)
+    // Master safety chain: Deck A + Deck B -> masterIn -> SpeciesFX -> DC Block -> Limiter -> Soft Clipper -> Analyser -> Master Gain -> Destination
     const masterIn = ctx.createGain();
     masterIn.gain.value = 1;
 
@@ -114,15 +126,20 @@
     let muted = false;
     masterGain.gain.value = volume;
 
-    let analyser = null;
-    if (typeof ctx.createAnalyser === 'function') {
-      analyser = ctx.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.5;
-      masterIn.connect(analyser);
-    }
-
+    let fx = null;
     let chainTail = masterIn;
+    if (o.fx && typeof o.fx === 'object' && o.fx.input && o.fx.output) {
+      fx = o.fx;
+    } else {
+      const FX = resolveFxModule(o.speciesFx !== undefined ? o.speciesFx : o.fx);
+      if (FX) {
+        fx = FX.make(ctx, o.fxOptions || {});
+      }
+    }
+    if (fx && fx.input && fx.output) {
+      masterIn.connect(fx.input);
+      chainTail = fx.output;
+    }
 
     if (typeof ctx.createBiquadFilter === 'function') {
       const dcBlock = ctx.createBiquadFilter();
@@ -152,7 +169,16 @@
       chainTail = softClip;
     }
 
-    chainTail.connect(masterGain);
+    let analyser = null;
+    if (typeof ctx.createAnalyser === 'function') {
+      analyser = ctx.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.5;
+      chainTail.connect(analyser);
+      analyser.connect(masterGain);
+    } else {
+      chainTail.connect(masterGain);
+    }
     masterGain.connect(ctx.destination);
 
     let masterDeckId = null;
@@ -238,7 +264,16 @@
       return d;
     }
 
+    function syncFxTempo() {
+      if (!fx || typeof fx.setBpm !== 'function') return;
+      const m = getMasterState();
+      if (m && Number.isFinite(m.masterBpm) && m.masterBpm > 0) {
+        fx.setBpm(m.masterBpm);
+      }
+    }
+
     function notifyMix() {
+      syncFxTempo();
       if (onMixChange) onMixChange(getMixState());
     }
 
@@ -1532,6 +1567,7 @@
 
     return {
       decks,
+      fx,
       masterIn,
       masterGain,
       analyser,

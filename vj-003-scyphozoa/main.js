@@ -6,7 +6,14 @@
 function boot() {
   const TAU = Math.PI * 2, $ = q => document.querySelector(q), $$ = q => [...document.querySelectorAll(q)], clamp = (x, a, b) => Math.max(a, Math.min(b, x)), mix = (a, b, t) => a + (b - a) * t;
   const calm = matchMedia('(prefers-reduced-motion: reduce)').matches, canvas = $('#view'), hands = Hands.make(), gel = Gel.make(21), ride = Ride.make();
-  let E = null; try { E = Stage.start(canvas); } catch (e) { console.error(e); } if (!E) { $('#stage').classList.add('dead'); return; }
+  let E = null;
+  try {
+    E = Stage.start(canvas, {
+      onLost() { say('Graphics reset — recovering', 5000); },
+      onRestore() { half = 2; once = true; fit(); warmFields(); say('Graphics restored'); }
+    });
+  } catch (e) { console.error(e); }
+  if (!E) { $('#stage').classList.add('dead'); return; }
 
   /* six animals. T: length of a contraction, lag: how long it takes to run round the rim */
   const BODY = [
@@ -54,7 +61,7 @@ function boot() {
     if (wait && t >= wait.at && !(turn && turn.u < .95)) { E.turn(); turn = Object.assign(wait, { at: Math.max(wait.at, t - dt), soft: clamp(deep * 1.3, 0, 1), u: 0, since: T }); wait = null; now.look = goal.look; now.body = goal.body; half = 2; pulses = []; lastSqueeze = -9; growT = 0; ink = 0; mark(); }
     if (turn) { turn.u = turn.audio && run && !ext.from ? Math.max(turn.u, (heard() - turn.at) / turn.beat) : turn.u + dt / turn.beat; if (T - turn.since > 4 || turn.u > 1 && 1 + (turn.u - 1) * 2.1 > Math.hypot(E.half[0], E.half[1]) * 1.25 + .1) turn = null; }
   }
-  const ringOut = () => { const u = turn.u, f = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }; return [u < 1 ? 1 - Math.pow(1 - Math.max(0, u), 1.9) : 1 + (u - 1) * 2.1, 1 - f(.30, 1.25, u), Math.max(turn.soft, f(0, .55, u)), .95 * f(0, .10, u) * (u < 1 ? 1 : Math.exp(-(u - 1) * 8))]; };
+  const ringOut = () => { const u = turn.u, f = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }; turnOut[0] = u < 1 ? 1 - Math.pow(1 - Math.max(0, u), 1.9) : 1 + (u - 1) * 2.1; turnOut[1] = 1 - f(.30, 1.25, u); turnOut[2] = Math.max(turn.soft, f(0, .55, u)); turnOut[3] = .95 * f(0, .10, u) * (u < 1 ? 1 : Math.exp(-(u - 1) * 8)); return turnOut; };
 
   /* ---- sound ---- */
   let ctx = null, S = null, muted = false, lag = .016, form = true; const lanes = { kick: 1, hum: 1, tick: 1, chord: 1 }, ext = { from: '', an: null, bins: null, max: [.05, .05, .05], prev: 0, avg: 0, hit: 0, beat: .47, hi: 0, player: null, node: null, stream: null };
@@ -81,7 +88,7 @@ function boot() {
     while (i < q.length && q[i].t <= t) { const e = q[i++]; if (e.type === 'kick') kick(e.v, e.n); else if (e.type === 'tick') tick(e.seg, e.v); else if (e.type === 'hum') env.hum = Math.max(env.hum, e.v); else if (e.type === 'hat') env.hat = Math.max(env.hat, e.v); else if (e.type === 'chord') { env.chord = e.v; if (play.level > .2) squeeze(.45 + .4 * play.force); } }
     q.splice(0, i);
   }
-  function kick(x) { env.kick = Math.max(env.kick, x * (.45 + .55 * play.force)); ring = [gel.cx, gel.cy, .06, .0045 * (.4 + play.force) * x]; if (play.force > .30) squeeze((.30 + .65 * play.force) * mix(1, .6, deep)); }
+  function kick(x) { env.kick = Math.max(env.kick, x * (.45 + .55 * play.force)); ring[0] = gel.cx; ring[1] = gel.cy; ring[2] = .06; ring[3] = .0045 * (.4 + play.force) * x; if (play.force > .30) squeeze((.30 + .65 * play.force) * mix(1, .6, deep)); }
   function tick(seg, x) {
     env.tick = Math.max(env.tick, x); const a = seg / 19 * TAU, r = .84, n = BODY[now.body].lamp.tubes || 8; drops.push([gel.cx + Math.cos(a + gel.angle) * r, gel.cy + Math.sin(a + gel.angle) * r, .055, .010 * x]); lamps[Math.floor(seg / 19 * n) % 64] = 1.25;
     for (let i = 0; i < 9; i++) panel[(seg * 7 + i * 5 + (Math.random() * 64 | 0)) % 64] = Math.random() < .5 ? 0 : 1.25; if (x > .80 && play.force > .45 && T - boltAt > .5) { boltAt = T; boltA = a; boltSeen = -1; }
@@ -137,31 +144,68 @@ function boot() {
   async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; if (!run) { run = true; control(); if (S && !ext.from) S.start(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
 
   /* ---- one frame ---- */
+  const pulseBuf = new Float32Array(E.body.NP * 4), zeroPan = [0, 0], turnOut = [0, 0, 0, 0];
+  const tg = { surf: 0, rays: 0, rings: 0, dots: 0, web: 0, limbs: 0, veil: 0, water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1, sq: .7, lag: .5, tail: .6, trail: .3, glow: .3, gloss: .2, flow: .4 };
+  const layers = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+  const shownMetal = { gel, dt: 0, t: 0, kind: 0, drops, ring, lamps, panel, dome: 0, relief: 0, tubes: 0, tubeW: 0, softbox: 0, panelL: 0, size: 1, rot: 0, hum: 0, swell: 0, rim: .96, rimW: .14 };
+  const shownBody = { a: 0, b: 0, mix: 0, front: -1, pulses: pulseBuf, lag: 0, twist: 0, t: 0, idle: 0, focus: 1, sq: .7, flesh: 0, alarm: 0, step19: 0, dim: 1, noise: 0, tilt, pan: zeroPan, zoom: .80, water: 0, limbs: 0, veil: 0, surf: 0, edge: 0, edgeW: 0, gloss: 0, flow: 0, rings: 0, rays: 0, dots: 0, web: 0, lay: 0, div: 0, relief: 1, dt: 0, tail: .6, grow: .05, spin: 0, trail: .3, glow: .3, bolt: 0, head: 2, trace: 0, grown: 0, piv: 0, cut: false };
+  const shownObj = { dt: 0, t: 0, neg: 1, dark: 0, step: 0, hard: 0, blur: 0, grain: 0, ascii: 0, big: 0, dots: 0, rough: 0, tear: 0, layers, turn: null, body: null, metal: null };
   function frame(dt) {
-    T += dt; drops = []; ring = [0, 0, 0, 0]; values(dt); events(); listen(); turning(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
+    T += dt; drops.length = 0; ring[0] = ring[1] = ring[2] = ring[3] = 0; values(dt); events(); listen(); turning(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
     if (deep > .5 && live) { slowly -= dt; if (slowly < 0) { squeeze(.42); slowly = 3.7; } }
     if (auto && live && !lesson.on && !play.on && !shut && (!quant || ride.away > 15) && deep < .02) { slotT += dt; if (slotT > SHOW[slot][2]) { slotT = 0; slot = (slot + 1) % SHOW.length; go(SHOW[slot][0], SHOW[slot][1], 16); } }
     const B = BODY[now.body], L = LOOK[now.look], d = (e, s) => Math.exp(-dt / s) * e, k = 1 - Math.exp(-dt / .14), heavy = Math.max(0, -play.colour), crisp = Math.max(0, play.colour), F = play.force, lv = play.level, metal = L.name === 'metal', D = deep * (1 - hover), H = deep * hover;
     env.kick = d(env.kick, .085); env.tick = d(env.tick, .045); env.hum = d(env.hum, .06); env.hat = d(env.hat, .035); env.chord = d(env.chord, .28); env.burst = held ? 1.43 : d(env.burst, .16);
-    const tg = { surf: L.surf || 0, rays: L.rays || 0, rings: L.rings || 0, dots: L.dots || 0, web: L.web || 0, limbs: L.limbs || 0, veil: (L.veil || 0) * (B.veil || 0), water: L.name === 'film' ? B.water || 0 : 0, piv: L.piv || 0, trace: L.trace || 0, flesh: B.flesh || 0, alarm: B.alarm || 0, dim: B.dim || 1, sq: B.sq, lag: B.lag, tail: B.tail, trail: B.trail, glow: B.glow, gloss: B.gloss, flow: B.flow };
+    tg.surf = L.surf || 0; tg.rays = L.rays || 0; tg.rings = L.rings || 0; tg.dots = L.dots || 0; tg.web = L.web || 0; tg.limbs = L.limbs || 0; tg.veil = (L.veil || 0) * (B.veil || 0); tg.water = L.name === 'film' ? B.water || 0 : 0; tg.piv = L.piv || 0; tg.trace = L.trace || 0; tg.flesh = B.flesh || 0; tg.alarm = B.alarm || 0; tg.dim = B.dim || 1; tg.sq = B.sq; tg.lag = B.lag; tg.tail = B.tail; tg.trail = B.trail; tg.glow = B.glow; tg.gloss = B.gloss; tg.flow = B.flow;
     for (const n in tg) v[n] = mix(v[n], tg[n], half > 0 ? 1 : k); half = Math.max(0, half - 1); if (L.lay !== undefined) v.lay = v.dots < .05 ? L.lay : clamp(v.lay + Math.sign(L.lay - v.lay) * dt / .9, Math.min(v.lay, L.lay), Math.max(v.lay, L.lay)); v.dark = mix(v.dark, black ? 1 : 0, 1 - Math.exp(-dt / .03)); for (let i = 0; i < 2; i++) tilt[i] = mix(tilt[i], tiltTo[i], 1 - Math.exp(-dt / .22));
-    pulses = pulses.filter(p => T - p.t < 9); const P = new Float32Array(E.body.NP * 4); pulses.forEach((p, i) => { P[i * 4] = T - p.t; P[i * 4 + 1] = p.a; P[i * 4 + 2] = p.k; P[i * 4 + 3] = p.T; });
+    let wp = 0; for (let i = 0; i < pulses.length; i++) if (T - pulses[i].t < 9) pulses[wp++] = pulses[i]; pulses.length = wp;
+    pulseBuf.fill(0); for (let i = 0; i < pulses.length; i++) { const p = pulses[i]; pulseBuf[i * 4] = T - p.t; pulseBuf[i * 4 + 1] = p.a; pulseBuf[i * 4 + 2] = p.k; pulseBuf[i * 4 + 3] = p.T; }
     growT = L.trace ? growT + dt : 0; const grown = clamp(growT / 6, 0, 1.2), ba = T - boltAt; let bolt = 0, head = 2; if (ba < .4 && !metal && !L.trace) { const n = ba / .045 | 0; if (n !== boltSeen) { boltSeen = n; E.body.strike(boltA, 2 + (F * 4 | 0), .020 + .02 * heavy); } head = ba / .075; bolt = (ba < .10 ? 1.7 : 1.7 * Math.exp(-(ba - .10) / .07) * (.45 + .55 * Math.random())) * (.3 + .7 * F); }
     const s16 = S ? S.sixteenth : .117, e = clamp((knob.echo * (.75 + .5 * F) + play.apart * .4) * (1 + .55 * deep), 0, 1.2) * mix(.45, 1, lv), warp = quant && S ? S.tap / 3 : 1 + .5 * play.apart, stepN = S ? S.step : Math.floor(T * 8), flick = .74 + .26 * clamp(env.hum * 1.4, 0, 1);
-    shown = {
-      dt, t: T, neg: now.neg, dark: v.dark, step: stepN, hard: env.burst, blur: Math.pow(knob.blur, 1.7) * 46 + heavy * 1.6 * lv + 24 * Math.pow(D, 1.6) + 3 * H, grain: (.30 + 1.0 * knob.grain) * (1 + .55 * heavy * F * lv), ascii: (.10 + .85 * knob.ascii) * (1 - .55 * D), big: knob.ascii > .55 ? 1 : 0, dots: clamp(knob.ascii * 4 - 3.1, 0, 1), rough: clamp(heavy * (.18 + .42 * F) * lv * (1 - deep) + clamp(knob.grain * 1.6 - 1.05, 0, 1) * .5, 0, .8),
-      tear: calm ? 0 : Math.min(1.62, knob.glitch * 1.5 * lv * (1 - .92 * deep) * (.35 + 1.1 * F) * (.012 + env.kick * .20 + env.tick * .12 + env.hat * .10 * crisp) + env.burst * 1.07 * (.3 + knob.glitch) + (held ? .8 : 0)), layers: [[s16 * 3 * warp, 1.10 + .10 * play.apart, .40 * e], [s16 * 6 * warp, 1.32 + .25 * play.apart, .32 * e], [Math.min(1.9, s16 * 12 * warp), 1.85 + .5 * play.apart, .24 * e]], turn: turn ? ringOut() : null, body: null, metal: null
-    };
+    layers[0][0] = s16 * 3 * warp; layers[0][1] = 1.10 + .10 * play.apart; layers[0][2] = .40 * e;
+    layers[1][0] = s16 * 6 * warp; layers[1][1] = 1.32 + .25 * play.apart; layers[1][2] = .32 * e;
+    layers[2][0] = Math.min(1.9, s16 * 12 * warp); layers[2][1] = 1.85 + .5 * play.apart; layers[2][2] = .24 * e;
+    shownObj.dt = dt; shownObj.t = T; shownObj.neg = now.neg; shownObj.dark = v.dark; shownObj.step = stepN; shownObj.hard = env.burst;
+    shownObj.blur = Math.pow(knob.blur, 1.7) * 46 + heavy * 1.6 * lv + 24 * Math.pow(D, 1.6) + 3 * H;
+    shownObj.grain = (.30 + 1.0 * knob.grain) * (1 + .55 * heavy * F * lv);
+    shownObj.ascii = (.10 + .85 * knob.ascii) * (1 - .55 * D);
+    shownObj.big = knob.ascii > .55 ? 1 : 0;
+    shownObj.dots = clamp(knob.ascii * 4 - 3.1, 0, 1);
+    shownObj.rough = clamp(heavy * (.18 + .42 * F) * lv * (1 - deep) + clamp(knob.grain * 1.6 - 1.05, 0, 1) * .5, 0, .8);
+    shownObj.tear = calm ? 0 : Math.min(1.62, knob.glitch * 1.5 * lv * (1 - .92 * deep) * (.35 + 1.1 * F) * (.012 + env.kick * .20 + env.tick * .12 + env.hat * .10 * crisp) + env.burst * 1.07 * (.3 + knob.glitch) + (held ? .8 : 0));
+    shownObj.turn = turn ? ringOut() : null; shownObj.body = null; shownObj.metal = null;
+    shown = shownObj;
     if (metal) {
       gel.step(dt); const q = B.lamp; for (let i = 0; i < 64; i++) { lamps[i] = Math.max((B.alarm ? .10 : .92) * flick, d(lamps[i], .16)); panel[i] = mix(panel[i], .82, 1 - Math.exp(-dt / .5)); }
-      shown.metal = { gel, dt, t: T, kind: now.body, drops, ring, lamps, panel, dome: .55 + .10 * env.kick, relief: q.relief * (1 + 2.2 * env.chord), tubes: q.tubes || 0, tubeW: (q.tubeW || .03) * (1 + .5 * env.kick), softbox: (q.soft || 0) * flick, panelL: q.panel || 0, size: 1 - .12 * D + .04 * H - .03 * ready, rot: T * .045 + play.tilt * .8, hum: .0035 * env.hum * lv, swell: (.045 + .05 * env.chord + .16 * heavy * F) * lv, rim: .96, rimW: .14 + .55 * env.kick };
-    } else shown.body = { a: L.trace ? 2 : now.body, b: L.trace ? 2 : now.body, mix: 0, front: -1, pulses: P, lag: v.lag, twist: (B.flesh ? .05 : .06) * Math.sin(T * .21) + play.tilt * 1.1 + (L.name === 'spiral' ? .7 * Math.sin(T * .19 + .6) : 0), t: T, idle: .020 * env.kick - .12 * D + .04 * H - .03 * ready, focus: 1 - .92 * clamp(Math.max(D * 1.35 - .08, .40 * ready), 0, 1) - .22 * H * (1 - ready), sq: v.sq, flesh: L.trace ? 0 : v.flesh * mix(.25, 1, lv), alarm: L.trace ? 0 : v.alarm, step19: stepN % 361, dim: L.trace ? 1 : v.dim + .35 * env.kick * v.alarm, noise: clamp(.012 + .15 * heavy * F * lv * (1 - .5 * deep) + .05 * env.chord + .05 * D, 0, .3) * (L.trace ? .3 : 1), tilt, pan: [0, 0], zoom: .80, water: v.water, limbs: v.limbs, veil: v.veil, surf: v.surf * (1 - .40 * H), edge: L.trace ? 0 : .95 * (1 - .45 * H), edgeW: .010 + .060 * env.kick + .014 * ready, gloss: v.gloss, flow: v.flow * (.5 + F + .8 * crisp * env.hat), rings: v.rings, rays: v.rays, dots: v.dots, web: v.web, lay: v.lay, div: 0, relief: 1, dt, tail: v.tail, grow: .05 + .25 * F * heavy, spin: 0, trail: v.trail * mix(.3, 1, lv), glow: v.glow * (1 + .8 * D), bolt: bolt * (1 - deep), head, trace: v.trace * (1 - .90 * D - .4 * H) * ink, grown, piv: v.piv * (1 - .85 * deep) * ink, cut: half > 0 };
+      shownMetal.dt = dt; shownMetal.t = T; shownMetal.kind = now.body; shownMetal.dome = .55 + .10 * env.kick; shownMetal.relief = q.relief * (1 + 2.2 * env.chord);
+      shownMetal.tubes = q.tubes || 0; shownMetal.tubeW = (q.tubeW || .03) * (1 + .5 * env.kick); shownMetal.softbox = (q.soft || 0) * flick; shownMetal.panelL = q.panel || 0;
+      shownMetal.size = 1 - .12 * D + .04 * H - .03 * ready; shownMetal.rot = T * .045 + play.tilt * .8; shownMetal.hum = .0035 * env.hum * lv;
+      shownMetal.swell = (.045 + .05 * env.chord + .16 * heavy * F) * lv; shownMetal.rim = .96; shownMetal.rimW = .14 + .55 * env.kick;
+      shown.metal = shownMetal;
+    } else {
+      const sb = shownBody, sp = L.trace ? 2 : now.body;
+      sb.a = sp; sb.b = sp; sb.mix = 0; sb.front = -1; sb.lag = v.lag;
+      sb.twist = (B.flesh ? .05 : .06) * Math.sin(T * .21) + play.tilt * 1.1 + (L.name === 'spiral' ? .7 * Math.sin(T * .19 + .6) : 0);
+      sb.t = T; sb.idle = .020 * env.kick - .12 * D + .04 * H - .03 * ready;
+      sb.focus = 1 - .92 * clamp(Math.max(D * 1.35 - .08, .40 * ready), 0, 1) - .22 * H * (1 - ready);
+      sb.sq = v.sq; sb.flesh = L.trace ? 0 : v.flesh * mix(.25, 1, lv); sb.alarm = L.trace ? 0 : v.alarm; sb.step19 = stepN % 361;
+      sb.dim = L.trace ? 1 : v.dim + .35 * env.kick * v.alarm;
+      sb.noise = clamp(.012 + .15 * heavy * F * lv * (1 - .5 * deep) + .05 * env.chord + .05 * D, 0, .3) * (L.trace ? .3 : 1);
+      sb.water = v.water; sb.limbs = v.limbs; sb.veil = v.veil; sb.surf = v.surf * (1 - .40 * H);
+      sb.edge = L.trace ? 0 : .95 * (1 - .45 * H); sb.edgeW = .010 + .060 * env.kick + .014 * ready; sb.gloss = v.gloss;
+      sb.flow = v.flow * (.5 + F + .8 * crisp * env.hat); sb.rings = v.rings; sb.rays = v.rays; sb.dots = v.dots; sb.web = v.web; sb.lay = v.lay;
+      sb.div = 0; sb.relief = 1; sb.dt = dt; sb.tail = v.tail; sb.grow = .05 + .25 * F * heavy; sb.spin = 0;
+      sb.trail = v.trail * mix(.3, 1, lv); sb.glow = v.glow * (1 + .8 * D); sb.bolt = bolt * (1 - deep); sb.head = head;
+      sb.trace = v.trace * (1 - .90 * D - .4 * H) * ink; sb.grown = grown; sb.piv = v.piv * (1 - .85 * deep) * ink; sb.cut = half > 0;
+      shown.body = sb;
+    }
     if (turn) shown.turn[0] *= metal ? .84 * shown.metal.size : 1 + shown.body.idle;   // the ring is measured in outlines, whatever size the body has now. On the metal the line one sees lies at .84
     E.draw(shown);
   }
 
   /* ---- size: one printed dot is one css pixel, so the grain stays coarse on sharp screens ---- */
-  let scale = 1, slow = 0, last = 0, once = true;
+  let scale = 1, slow = 0, fast = 0, recoverWait = 0, last = 0, once = true;
+  const baseLite = E.body.lite;
   function fit() { const w = Math.max(64, canvas.clientWidth), h = Math.max(64, canvas.clientHeight); let k = scale; const cap = 1.9e6; if (w * h * k * k > cap) k = Math.sqrt(cap / (w * h)); E.resize(Math.round(w * k), Math.round(h * k), .33); canvas.style.imageRendering = k === 1 ? 'pixelated' : 'auto'; }
   const mon = $('#mon'), out = $('#read');
   const cells = $$('#beat i'), sinkEl = $('#sink'); let bars = '';
@@ -179,7 +223,24 @@ function boot() {
     marks(); const r = quant ? ride.on : reading; if (r || quant && ride.used && ride.away > 15) { const f = $('#k-force'), c = $('#k-colour'); f.value = (quant ? knob.force : play.force) * 100; c.value = (quant ? knob.colour : play.colour) * 100; }
     if (hands.state !== 'on' || mon.hidden) return; hands.monitor(mon, t, now.neg); const w = words(); if (w !== out.textContent) out.textContent = w;
   }
-  function loop(t) { requestAnimationFrame(loop); if (document.hidden) { last = 0; return; } const raw = last ? (t - last) / 1000 : .016; last = t; lag += (Math.max(.004, raw) - lag) * (raw > lag ? .5 : .02); hands.pump(t); monitor(t); if (!run && !once) return; once = false; frame(clamp(raw, .004, .04)); if (raw > .040) slow++; else slow = Math.max(0, slow - 1); if (slow > 45) { slow = 0; if (scale > .5) { scale *= .82; fit(); } else E.body.lite = true; } }
+  function loop(t) {
+    requestAnimationFrame(loop); if (document.hidden) { last = 0; return; }
+    const raw = last ? (t - last) / 1000 : .016; last = t; lag += (Math.max(.004, raw) - lag) * (raw > lag ? .5 : .02);
+    hands.pump(t); monitor(t); if (E.lost) return; if (!run && !once) return; once = false;
+    frame(clamp(raw, .004, .04));
+    if (raw > .25) return;
+    if (raw > .040) {
+      slow++; fast = 0;
+      if (slow > 45) { slow = 0; recoverWait = Math.min(600, Math.max(180, recoverWait * 2 || 180)); if (scale > .5) { scale = Math.max(.5, scale * .82); fit(); } else if (!E.body.lite) E.body.lite = true; }
+    } else {
+      slow = Math.max(0, slow - 1);
+      if (recoverWait > 0) recoverWait--;
+      else if (raw < .022 && (scale < 1 || E.body.lite !== baseLite)) {
+        fast++;
+        if (fast > 180) { fast = 0; recoverWait = 90; if (E.body.lite && !baseLite) E.body.lite = false; else if (scale < 1) { scale = scale / .82 > .96 ? 1 : scale / .82; fit(); } }
+      } else if (raw >= .028) fast = Math.max(0, fast - 2);
+    }
+  }
 
   /* ---- words and buttons ---- */
   let sayT = 0; function say(t, ms) { const e = $('#say'); e.textContent = t; e.classList.add('on'); clearTimeout(sayT); sayT = setTimeout(() => e.classList.remove('on'), ms || 2600); }
@@ -215,8 +276,19 @@ function boot() {
   document.addEventListener('visibilitychange', awake); addEventListener('pageshow', awake); for (const n of ['pointerdown', 'touchend', 'keydown']) addEventListener(n, awake, true);
   setInterval(control, 33);
   const im = new Image(); im.onload = () => E.letters(im); im.src = 'letters.png'; half = 2; new ResizeObserver(() => { fit(); lesson.fit(); once = true; }).observe(canvas); fit(); mark();  if (calm) { run = false; frame(.016); }
-  let next = 1; const prepare = () => { if (next < 6) { E.body.get(next++); setTimeout(prepare, 160); } }; setTimeout(prepare, 500);
+  let warmGen = 0;
+  function warmFields() {
+    const gen = ++warmGen; let next = 0;
+    const step = () => {
+      if (gen !== warmGen || E.lost || next >= 6) return;
+      const k = next++;
+      const p = E.body.prepare ? E.body.prepare(k) : (E.body.get(k), Promise.resolve());
+      p.then(() => setTimeout(step, 40), () => setTimeout(step, 160));
+    };
+    setTimeout(step, 120);
+  }
+  warmFields();
   requestAnimationFrame(loop);
-  window.__vj = { lesson, learn, watched, E, gel, hands, ride, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, set run(x) { run = x; }, set auto(x) { auto = x; }, set held(x) { held = x; }, ext };
+  window.__vj = { lesson, learn, watched, E, gel, hands, ride, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, get scale() { return scale; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, set run(x) { run = x; }, set auto(x) { auto = x; }, set held(x) { held = x; }, ext };
 }
 requestAnimationFrame(() => setTimeout(boot, 0));

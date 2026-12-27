@@ -1,18 +1,29 @@
 /* deck.js
-   Dual-deck Web Audio foundation for VJ-005 / Gesture DJ.
+   Dual-deck Web Audio mixing engine for VJ-005 / Gesture DJ.
    Provides Deck A & Deck B buffer loading, async local audio file decoding and
    offline beatgrid analysis without interrupting active playback, click-free
-   Play/Pause transport, vinyl-style playbackRate auto-sync (0.5x/2x folding,
-   ±20% clamping, dual-deck Master BPM lock, solo native-BPM glide), deck
-   calibration controls, and club-safe master limiting with clean extension
-   seams for Bass-Swap mixing (#13), dual waveforms (#14), and Species FX (#15). */
+   Play/Pause/Stop/Mute transport, vinyl-style playbackRate auto-sync (0.5x/2x
+   folding, ±20% clamping, dual-deck Master BPM lock, solo native-BPM glide),
+   three-stage Bass-Swap mixing (Solo → Layer In 260 Hz → Bass Swap / 650 Hz air
+   → Clear Old / endless A↔B↔C handoff), phase-locked quantized Beat Jump and
+   seeking, deck calibration controls, and club-safe master limiting with clean
+   extension seams for dual waveforms (#14) and Species Master FX (#15). */
 (function () {
   'use strict';
 
   const SPECIES = ['Aurelia', 'Corona', 'Specimen', 'Alarm', 'Chrysaora', 'Phyllorhiza'];
+  const STAGES = ['solo', 'layered', 'swapped'];
+  const EQ_FULL_HZ = 20;
+  const EQ_LAYER_IN_HZ = 260;
+  const EQ_AIR_OUT_HZ = 650;
+  const BEAT_JUMP_SIZES = [-32, -16, -8, -4, 4, 8, 16, 32];
   const AUDIO_EXT_RE = /\.(mp3|wav|ogg|flac|m4a|aac|webm)$/i;
   const RAMP_SEC = 0.015;
   const RATE_STEP_RAMP_SEC = 0.02;
+  const SWAP_RAMP_SEC = 0.035;
+  const JUMP_XFADE_SEC = 0.015;
+  const REPLACE_FADE_SEC = 0.12;
+  const DEFAULT_CLEAR_BARS = 2;
   const MIN_CALIBRATION_BPM = 30;
   const MAX_CALIBRATION_BPM = 300;
 
@@ -89,6 +100,10 @@
       ? o.nativeReturnSec
       : (BG ? BG.NATIVE_RETURN_SEC : 5.0);
     const onDeckChange = typeof o.onDeckChange === 'function' ? o.onDeckChange : null;
+    const onMixChange = typeof o.onMixChange === 'function' ? o.onMixChange : null;
+    const onBassSwap = typeof o.onBassSwap === 'function' ? o.onBassSwap : null;
+    const defaultQuantize = o.quantize === 'bar' ? 'bar' : 'beat';
+    const defaultClearBars = o.clearOldBars !== undefined ? clamp(o.clearOldBars, 2, 4) : DEFAULT_CLEAR_BARS;
 
     // Master safety chain (clean seam: Ticket #15 inserts Bipolar Filter + Species FX at masterIn)
     const masterIn = ctx.createGain();
@@ -142,6 +157,13 @@
 
     let masterDeckId = null;
     let lockedMasterBpm = null;
+    let primaryDeckId = 'A';
+    let focusedDeckId = 'A';
+    let mixStage = 'solo';
+
+    function secondaryDeckId() {
+      return primaryDeckId === 'A' ? 'B' : 'A';
+    }
 
     function createDeck(id) {
       const gainNode = ctx.createGain();
@@ -188,6 +210,13 @@
         analyzing: false,
         loadGen: 0,
         source: null,
+        sourceGain: null,
+        eqMode: 'queued',
+        targetFilterHz: EQ_FULL_HZ,
+        deckMuted: false,
+        fadingOut: false,
+        fadeEndTime: null,
+        pendingStartAt: null,
         gainNode,
         filterNode,
       };
@@ -209,6 +238,10 @@
       return d;
     }
 
+    function notifyMix() {
+      if (onMixChange) onMixChange(getMixState());
+    }
+
     function notify(deck) {
       if (onDeckChange) onDeckChange(deck.id, snapshotDeck(deck));
     }
@@ -216,6 +249,7 @@
     function notifyAll() {
       notify(decks.A);
       notify(decks.B);
+      notifyMix();
     }
 
     function evaluateRate(deck, atTime) {
@@ -352,31 +386,471 @@
       return lockedMasterBpm;
     }
 
-    function stopSource(deck, now) {
+    function stopSource(deck, now, fadeSec) {
       const src = deck.source;
+      const srcGain = deck.sourceGain;
       deck.source = null;
+      deck.sourceGain = null;
       if (!src) return;
       src.onended = null;
+      const dur = fadeSec !== undefined ? Math.max(0.005, fadeSec) : RAMP_SEC;
       try {
         hold(deck.gainNode.gain, now);
-        rampTo(deck.gainNode.gain, 0, now + RAMP_SEC);
+        rampTo(deck.gainNode.gain, 0, now + dur);
+        if (srcGain && srcGain.gain) {
+          hold(srcGain.gain, now);
+          rampTo(srcGain.gain, 0, now + dur);
+        }
       } catch (_) {}
       try {
-        src.stop(now + RAMP_SEC + 0.002);
+        src.stop(now + dur + 0.002);
       } catch (_) {}
+    }
+
+    function scheduleFilterRamp(deck, targetHz, startAt, rampSec) {
+      const clampedHz = Math.max(10, targetHz);
+      const fromHz = Math.max(10, deck.targetFilterHz || EQ_FULL_HZ);
+      deck.targetFilterHz = clampedHz;
+      const p = deck.filterNode && deck.filterNode.frequency;
+      if (!p) return;
+      if (typeof p.cancelAndHoldAtTime === 'function') {
+        p.cancelAndHoldAtTime(startAt);
+      } else {
+        if (typeof p.cancelScheduledValues === 'function') p.cancelScheduledValues(startAt);
+        if (typeof p.setValueAtTime === 'function') p.setValueAtTime(fromHz, startAt);
+      }
+      const dur = Math.max(0, rampSec || 0);
+      if (dur > 0 && typeof p.exponentialRampToValueAtTime === 'function') {
+        p.exponentialRampToValueAtTime(clampedHz, startAt + dur);
+      } else if (dur > 0 && typeof p.linearRampToValueAtTime === 'function') {
+        p.linearRampToValueAtTime(clampedHz, startAt + dur);
+      } else if (typeof p.setValueAtTime === 'function') {
+        p.setValueAtTime(clampedHz, startAt);
+      } else {
+        p.value = clampedHz;
+      }
+    }
+
+    function bassSwap(swapOpts) {
+      const so = swapOpts || {};
+      const oldPrimary = decks[primaryDeckId];
+      const newPrimary = decks[secondaryDeckId()];
+      if (!oldPrimary.playing || !newPrimary.playing) {
+        return { ok: false, action: 'bass_swap', reason: 'both_decks_must_be_playing', stage: mixStage };
+      }
+
+      const now = ctx.currentTime;
+      const baseTime = newPrimary.pendingStartAt && newPrimary.pendingStartAt > now
+        ? newPrimary.pendingStartAt
+        : now;
+      const quantize = so.quantize === 'bar' || so.quantize === 'beat' ? so.quantize : defaultQuantize;
+      const q = getNextQuantizedTime(oldPrimary.id, quantize, baseTime);
+      const when = so.when !== undefined
+        ? Math.max(baseTime, so.when)
+        : (q && q.ctxTime !== null ? q.ctxTime : baseTime);
+
+      // Keep Master BPM strictly locked across both concurrently playing decks
+      if (lockedMasterBpm === null) {
+        lockMasterAt(now);
+      }
+
+      // Smooth, click-free filter handoff at quantized `when`
+      scheduleFilterRamp(newPrimary, EQ_FULL_HZ, when, SWAP_RAMP_SEC);
+      scheduleFilterRamp(oldPrimary, EQ_AIR_OUT_HZ, when, SWAP_RAMP_SEC);
+
+      newPrimary.eqMode = 'full';
+      oldPrimary.eqMode = 'air';
+      oldPrimary.fadingOut = false;
+      oldPrimary.fadeEndTime = null;
+
+      // Rotate roles: incoming becomes new Primary/Master, previous Primary becomes outgoing air Secondary
+      primaryDeckId = newPrimary.id;
+      masterDeckId = newPrimary.id;
+      if (focusedDeckId === oldPrimary.id) {
+        focusedDeckId = newPrimary.id;
+      }
+      mixStage = 'swapped';
+
+      const ev = {
+        ok: true,
+        action: 'bass_swap',
+        stage: mixStage,
+        from: oldPrimary.id,
+        to: newPrimary.id,
+        primary: newPrimary.id,
+        secondary: oldPrimary.id,
+        when,
+        delaySec: Math.max(0, when - now),
+        masterBpm: lockedMasterBpm || getMasterState(now).masterBpm,
+      };
+
+      notifyAll();
+      if (onBassSwap) onBassSwap(ev);
+      return ev;
+    }
+
+    function clearOld(clearOpts) {
+      const co = clearOpts || {};
+      const outgoing = decks[secondaryDeckId()];
+      if (!outgoing.playing || !outgoing.source) {
+        return { ok: false, action: 'clear_old', reason: 'outgoing_not_playing', stage: mixStage };
+      }
+      if (outgoing.fadingOut) {
+        return {
+          ok: true,
+          action: 'clear_old',
+          alreadyFading: true,
+          deckId: outgoing.id,
+          stage: mixStage,
+          fadeEndTime: outgoing.fadeEndTime,
+        };
+      }
+
+      const now = ctx.currentTime;
+      const startAt = co.when !== undefined ? Math.max(now, co.when) : now;
+      const bars = clamp(co.bars !== undefined ? co.bars : defaultClearBars, 2, 4);
+      const refBpm = getMasterState(now).masterBpm || outgoing.bpm || 120;
+      const barSec = (60 / refBpm) * 4;
+      const fadeDurationSec = bars * barSec;
+      const fadeEndTime = startAt + fadeDurationSec;
+
+      outgoing.fadingOut = true;
+      outgoing.fadeEndTime = fadeEndTime;
+
+      try {
+        hold(outgoing.gainNode.gain, startAt);
+        rampTo(outgoing.gainNode.gain, 0, fadeEndTime);
+      } catch (_) {}
+      try {
+        outgoing.source.stop(fadeEndTime + 0.005);
+      } catch (_) {}
+
+      notifyAll();
+      return {
+        ok: true,
+        action: 'clear_old',
+        stage: mixStage,
+        deckId: outgoing.id,
+        primary: primaryDeckId,
+        secondary: outgoing.id,
+        bars,
+        fadeDurationSec,
+        fadeStartTime: startAt,
+        fadeEndTime,
+      };
+    }
+
+    function advanceMixStage(opts) {
+      const pri = decks[primaryDeckId];
+      const sec = decks[secondaryDeckId()];
+      if (!pri.playing && !sec.playing) {
+        if (pri.buffer) {
+          play(pri.id);
+          return {
+            ok: true,
+            action: 'play',
+            stage: mixStage,
+            deckId: pri.id,
+            primary: primaryDeckId,
+            secondary: secondaryDeckId(),
+          };
+        }
+        if (sec.buffer) {
+          play(sec.id);
+          return {
+            ok: true,
+            action: 'play',
+            stage: mixStage,
+            deckId: sec.id,
+            primary: primaryDeckId,
+            secondary: secondaryDeckId(),
+          };
+        }
+        return { ok: false, action: 'none', reason: 'no_track_loaded', stage: mixStage };
+      }
+
+      if (mixStage === 'solo') {
+        return layerIn(opts);
+      }
+      if (mixStage === 'layered') {
+        return bassSwap(opts);
+      }
+      if (mixStage === 'swapped') {
+        return clearOld(opts);
+      }
+      return { ok: false, action: 'none', reason: 'invalid_stage', stage: mixStage };
+    }
+
+    function muteDeck(deckId, mutedVal) {
+      const deck = getDeck(deckId);
+      const next = !!mutedVal;
+      deck.deckMuted = next;
+      const now = ctx.currentTime;
+      if (deck.playing && !deck.fadingOut) {
+        const t0 = deck.pendingStartAt && deck.pendingStartAt > now ? deck.pendingStartAt : now;
+        try {
+          hold(deck.gainNode.gain, t0);
+          rampTo(deck.gainNode.gain, next ? 0 : 1, t0 + RAMP_SEC);
+        } catch (_) {}
+      }
+      notify(deck);
+      return deck.deckMuted;
+    }
+
+    function toggleMuteDeck(deckId) {
+      const deck = getDeck(deckId);
+      return muteDeck(deck.id, !deck.deckMuted);
+    }
+
+    function stopDeck(deckId) {
+      return stop(deckId);
+    }
+
+    function attachOnEnded(deck, src) {
+      src.onended = () => {
+        if (deck.source !== src) return;
+        const endNow = ctx.currentTime;
+        deck.source = null;
+        deck.sourceGain = null;
+        deck.playing = false;
+        deck.fadingOut = false;
+        deck.fadeEndTime = null;
+        deck.pendingStartAt = null;
+        deck.eqMode = 'queued';
+        deck.offset = 0;
+        deck.playbackRate = 1;
+        deck.targetPlaybackRate = 1;
+        deck.rateSegment = { t0: endNow, t1: endNow, r0: 1, r1: 1 };
+        deck.returningToNative = false;
+        handleDeckStopped(deck, endNow);
+        notifyAll();
+      };
+    }
+
+    function normalizePhasePreservingPos(deck, rawPos, beatDur) {
+      if (!deck.buffer || deck.duration <= 0) return 0;
+      const maxPos = Math.max(0, deck.duration - 0.005);
+      if (rawPos >= 0 && rawPos < maxPos) return rawPos;
+
+      if (deck.loop && beatDur > 0) {
+        const beatsInTrack = deck.duration / beatDur;
+        if (Math.abs(beatsInTrack - Math.round(beatsInTrack)) < 0.005) {
+          return ((rawPos % deck.duration) + deck.duration) % deck.duration;
+        }
+      }
+
+      if (beatDur > 0) {
+        let pos = rawPos;
+        if (pos < 0) {
+          pos += Math.ceil(-pos / beatDur) * beatDur;
+        }
+        if (pos >= maxPos) {
+          pos -= Math.ceil((pos - maxPos) / beatDur) * beatDur;
+        }
+        return clamp(pos, 0, maxPos);
+      }
+
+      return clamp(rawPos, 0, maxPos);
+    }
+
+    function crossfadeRestartDeck(deck, newPos, now) {
+      const jumpAt = deck.pendingStartAt && deck.pendingStartAt > now ? deck.pendingStartAt : now;
+      const curRate = evaluateRate(deck, jumpAt);
+      const seg = deck.rateSegment;
+      const remRamp = seg && seg.t1 > jumpAt ? seg.t1 - jumpAt : 0;
+      const targetRate = remRamp > 0 ? seg.r1 : curRate;
+
+      const oldSrc = deck.source;
+      const oldSrcGain = deck.sourceGain;
+      if (oldSrc) {
+        oldSrc.onended = null;
+        if (oldSrcGain && oldSrcGain.gain) {
+          try {
+            hold(oldSrcGain.gain, jumpAt);
+            rampTo(oldSrcGain.gain, 0, jumpAt + JUMP_XFADE_SEC);
+          } catch (_) {}
+        }
+        try {
+          oldSrc.stop(jumpAt + JUMP_XFADE_SEC + 0.002);
+        } catch (_) {}
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = deck.buffer;
+      src.loop = deck.loop;
+      if (deck.loop) {
+        src.loopStart = 0;
+        src.loopEnd = deck.duration;
+      }
+      if (src.playbackRate) {
+        if (typeof src.playbackRate.setValueAtTime === 'function') {
+          src.playbackRate.setValueAtTime(curRate, jumpAt);
+          if (remRamp > 0 && typeof src.playbackRate.linearRampToValueAtTime === 'function') {
+            src.playbackRate.linearRampToValueAtTime(targetRate, jumpAt + remRamp);
+          }
+        } else {
+          src.playbackRate.value = curRate;
+        }
+      }
+
+      const srcGain = ctx.createGain();
+      if (jumpAt <= now) {
+        if (typeof srcGain.gain.setValueAtTime === 'function') {
+          srcGain.gain.setValueAtTime(0, jumpAt);
+        } else {
+          srcGain.gain.value = 0;
+        }
+        rampTo(srcGain.gain, 1, jumpAt + JUMP_XFADE_SEC);
+      } else {
+        srcGain.gain.value = 1;
+      }
+
+      src.connect(srcGain);
+      srcGain.connect(deck.gainNode);
+
+      deck.source = src;
+      deck.sourceGain = srcGain;
+      deck.offset = newPos;
+      deck.posAnchorTime = jumpAt;
+      deck.posAnchorOffset = newPos;
+      deck.playbackRate = curRate;
+      deck.targetPlaybackRate = targetRate;
+      deck.rateSegment = { t0: jumpAt, t1: jumpAt + remRamp, r0: curRate, r1: targetRate };
+
+      attachOnEnded(deck, src);
+      src.start(jumpAt, newPos);
+      if (deck.fadingOut && deck.fadeEndTime && deck.fadeEndTime > jumpAt) {
+        try {
+          src.stop(deck.fadeEndTime + 0.005);
+        } catch (_) {}
+      }
+    }
+
+    function beatJump(beats, deckId, jumpOpts) {
+      const deck = getDeck(deckId || focusedDeckId);
+      if (!deck.buffer || deck.duration <= 0) {
+        return { ok: false, deckId: deck.id, reason: 'no_track_loaded' };
+      }
+      if (!Number.isFinite(beats) || beats === 0) {
+        return { ok: false, deckId: deck.id, reason: 'invalid_beats' };
+      }
+      const now = ctx.currentTime;
+      const beatDur = deck.bpm && deck.bpm > 0 ? 60 / deck.bpm : 0.5;
+      const evalAt = deck.playing && deck.pendingStartAt && deck.pendingStartAt > now
+        ? deck.pendingStartAt
+        : now;
+      const curPos = deck.playing ? computePosition(deck, evalAt) : deck.offset;
+      const rawPos = curPos + beats * beatDur;
+      const newPos = normalizePhasePreservingPos(deck, rawPos, beatDur);
+
+      if (deck.playing) {
+        crossfadeRestartDeck(deck, newPos, now);
+      } else {
+        deck.offset = newPos;
+        deck.posAnchorOffset = newPos;
+      }
+
+      notify(deck);
+      return {
+        ok: true,
+        deckId: deck.id,
+        beats,
+        from: curPos,
+        position: newPos,
+        quantized: !(jumpOpts && jumpOpts.quantize === false),
+      };
+    }
+
+    function seekTo(targetSec, deckId, seekOpts) {
+      const deck = getDeck(deckId || focusedDeckId);
+      if (!deck.buffer || deck.duration <= 0) {
+        return { ok: false, deckId: deck.id, reason: 'no_track_loaded' };
+      }
+      if (!Number.isFinite(targetSec)) {
+        return { ok: false, deckId: deck.id, reason: 'invalid_target' };
+      }
+      const so = seekOpts || {};
+      const quantize = so.quantize !== false;
+      const now = ctx.currentTime;
+      const maxPos = Math.max(0, deck.duration - 0.005);
+      const clampedTarget = clamp(targetSec, 0, maxPos);
+      const beatDur = deck.bpm && deck.bpm > 0 ? 60 / deck.bpm : 0;
+
+      let newPos = clampedTarget;
+      if (quantize && beatDur > 0) {
+        if (deck.playing) {
+          const evalAt = deck.pendingStartAt && deck.pendingStartAt > now ? deck.pendingStartAt : now;
+          const curPos = computePosition(deck, evalAt);
+          const stepDur = so.barLock ? beatDur * 4 : beatDur;
+          const deltaSteps = Math.round((clampedTarget - curPos) / stepDur);
+          newPos = normalizePhasePreservingPos(deck, curPos + deltaSteps * stepDur, beatDur);
+        } else {
+          const stepDur = so.barLock ? beatDur * 4 : beatDur;
+          const deltaSteps = Math.round((clampedTarget - deck.downbeat) / stepDur);
+          newPos = normalizePhasePreservingPos(deck, deck.downbeat + deltaSteps * stepDur, beatDur);
+        }
+      }
+
+      if (deck.playing) {
+        crossfadeRestartDeck(deck, newPos, now);
+      } else {
+        deck.offset = newPos;
+        deck.posAnchorOffset = newPos;
+      }
+
+      notify(deck);
+      return {
+        ok: true,
+        deckId: deck.id,
+        target: targetSec,
+        position: newPos,
+        quantized: quantize,
+      };
+    }
+
+    function computePhaseAlignedOffset(deck, targetBeatInBar) {
+      if (!deck.buffer || deck.duration <= 0) return 0;
+      const base = deck.offset >= deck.duration ? 0 : Math.max(0, deck.offset);
+      if (!deck.bpm || deck.bpm <= 0) return base;
+      const beatDur = 60 / deck.bpm;
+      const barDur = beatDur * 4;
+      const m = ((targetBeatInBar % 4) + 4) % 4;
+      const anchor = deck.downbeat + m * beatDur;
+      // Find nearest bar-aligned beat k such that anchor + k * barDur is closest to base and inside [0, duration)
+      let k = Math.round((base - anchor) / barDur);
+      let pos = anchor + k * barDur;
+      while (pos < 0) pos += barDur;
+      while (pos >= deck.duration && pos - barDur >= 0) pos -= barDur;
+      if (pos >= deck.duration) {
+        // Track shorter than one bar: fall back to nearest beat inside [0, duration)
+        pos = ((anchor % beatDur) + beatDur) % beatDur;
+        if (pos >= deck.duration) pos = 0;
+      }
+      return pos;
     }
 
     function handleDeckStopped(stoppedDeck, now) {
       const other = otherDeck(stoppedDeck);
+      mixStage = 'solo';
       if (other.playing) {
+        const prevPri = primaryDeckId;
+        primaryDeckId = other.id;
+        if (focusedDeckId === prevPri && prevPri !== other.id) {
+          focusedDeckId = other.id;
+        }
+        if (other.eqMode !== 'full' || other.targetFilterHz !== EQ_FULL_HZ) {
+          scheduleFilterRamp(other, EQ_FULL_HZ, now, SWAP_RAMP_SEC);
+          other.eqMode = 'full';
+        }
         masterDeckId = other.id;
         lockedMasterBpm = null;
         // Solo native-BPM return glide is wired cleanly in handleSoloReturn
         handleSoloReturn(other, now);
-        notify(other);
+        notifyAll();
       } else {
         masterDeckId = null;
         lockedMasterBpm = null;
+        notifyMix();
       }
     }
 
@@ -396,14 +870,81 @@
       }
     }
 
+    function readFilterHz(deck, atTime) {
+      const p = deck.filterNode && deck.filterNode.frequency;
+      if (!p) return deck.targetFilterHz;
+      if (typeof p.valueAt === 'function') {
+        return p.valueAt(atTime !== undefined ? atTime : ctx.currentTime);
+      }
+      return Number.isFinite(p.value) ? p.value : deck.targetFilterHz;
+    }
+
+    function computeNextStageAction() {
+      const pri = decks[primaryDeckId];
+      const sec = decks[secondaryDeckId()];
+      if (!pri.playing && !sec.playing) {
+        if (pri.buffer) return { action: 'play', label: 'Start Deck ' + pri.id };
+        if (sec.buffer) return { action: 'play', label: 'Start Deck ' + sec.id };
+        return { action: 'none', label: 'Load Track' };
+      }
+      if (mixStage === 'solo') {
+        if (!sec.buffer) return { action: 'none', label: 'Load Deck ' + sec.id };
+        return { action: 'layer_in', label: 'Layer In ' + sec.id };
+      }
+      if (mixStage === 'layered') {
+        return { action: 'bass_swap', label: 'Bass Swap → ' + sec.id };
+      }
+      if (mixStage === 'swapped') {
+        if (sec.fadingOut) return { action: 'clearing', label: 'Clearing ' + sec.id + '…' };
+        return { action: 'clear_old', label: 'Clear Old ' + sec.id };
+      }
+      return { action: 'none', label: 'Idle' };
+    }
+
+    function getMixState(atTime) {
+      const secId = secondaryDeckId();
+      const next = computeNextStageAction();
+      let fadingOutDeck = null;
+      if (decks.A.fadingOut) fadingOutDeck = 'A';
+      else if (decks.B.fadingOut) fadingOutDeck = 'B';
+      return {
+        stage: mixStage,
+        primary: primaryDeckId,
+        secondary: secId,
+        focused: focusedDeckId,
+        fadingOutDeck,
+        nextAction: next.action,
+        nextActionLabel: next.label,
+        master: getMasterState(atTime),
+      };
+    }
+
+    function setFocusedDeck(deckId) {
+      const deck = getDeck(deckId);
+      focusedDeckId = deck.id;
+      notifyAll();
+      return focusedDeckId;
+    }
+
     function snapshotDeck(deck, atTime) {
       const t = atTime !== undefined ? atTime : ctx.currentTime;
       const rate = evaluateRate(deck, t);
       const effectiveBpm = deck.bpm ? deck.bpm * rate : null;
       const foldedBpm = deck.bpm ? deck.bpm * deck.syncOctave : null;
+      const role = deck.id === primaryDeckId ? 'primary' : 'secondary';
+      const eqMode = deck.playing ? deck.eqMode : 'queued';
       return {
         id: deck.id,
         name: deck.name,
+        role,
+        focused: focusedDeckId === deck.id,
+        eqMode,
+        filterHz: readFilterHz(deck, t),
+        targetFilterHz: deck.targetFilterHz,
+        deckMuted: deck.deckMuted,
+        fadingOut: deck.fadingOut,
+        fadeEndTime: deck.fadeEndTime,
+        pendingStartAt: deck.pendingStartAt,
         bpm: deck.bpm,
         nativeBpm: deck.bpm,
         effectiveBpm,
@@ -447,8 +988,12 @@
       const wasPlaying = deck.playing;
       if (deck.playing || deck.source) {
         deck.playing = false;
-        stopSource(deck, now);
+        stopSource(deck, now, REPLACE_FADE_SEC);
       }
+      deck.fadingOut = false;
+      deck.fadeEndTime = null;
+      deck.pendingStartAt = null;
+      deck.eqMode = 'queued';
       deck.loadGen++;
       deck.buffer = buffer || null;
       deck.name = m.name || (buffer ? 'Untitled Track' : '');
@@ -648,6 +1193,10 @@
         deck.returningToNative = false;
       } else {
         // Solo start -> this deck becomes Primary / Master at native speed 1.0
+        const prevPri = primaryDeckId;
+        primaryDeckId = deck.id;
+        if (focusedDeckId === prevPri) focusedDeckId = deck.id;
+        mixStage = 'solo';
         masterDeckId = deck.id;
         lockedMasterBpm = null;
         initialRate = 1.0;
@@ -655,6 +1204,22 @@
         deck.syncClamped = false;
         deck.withinSyncBand = true;
         deck.returningToNative = false;
+      }
+
+      const targetEqMode = po.eqMode || 'full';
+      const targetHz = po.filterHz !== undefined
+        ? po.filterHz
+        : (targetEqMode === 'layer' ? EQ_LAYER_IN_HZ : targetEqMode === 'air' ? EQ_AIR_OUT_HZ : EQ_FULL_HZ);
+      deck.eqMode = targetEqMode;
+      deck.targetFilterHz = targetHz;
+      deck.fadingOut = false;
+      deck.fadeEndTime = null;
+      deck.pendingStartAt = startAt > now ? startAt : null;
+      if (deck.filterNode && deck.filterNode.frequency) {
+        const fp = deck.filterNode.frequency;
+        if (typeof fp.cancelScheduledValues === 'function') fp.cancelScheduledValues(now);
+        if (typeof fp.setValueAtTime === 'function') fp.setValueAtTime(targetHz, now);
+        else fp.value = targetHz;
       }
 
       const src = ctx.createBufferSource();
@@ -669,9 +1234,13 @@
       } else if (src.playbackRate) {
         src.playbackRate.value = initialRate;
       }
-      src.connect(deck.gainNode);
+      const srcGain = ctx.createGain();
+      srcGain.gain.value = 1;
+      src.connect(srcGain);
+      srcGain.connect(deck.gainNode);
 
-      const startOffset = deck.offset >= deck.duration ? 0 : Math.max(0, deck.offset);
+      const rawOffset = po.offset !== undefined ? po.offset : deck.offset;
+      const startOffset = rawOffset >= deck.duration ? 0 : Math.max(0, rawOffset);
       deck.offset = startOffset;
       deck.startedAt = startAt;
       deck.posAnchorTime = startAt;
@@ -681,32 +1250,75 @@
       deck.rateSegment = { t0: startAt, t1: startAt, r0: initialRate, r1: initialRate };
       deck.playing = true;
       deck.source = src;
+      deck.sourceGain = srcGain;
 
-      hold(deck.gainNode.gain, startAt);
+      const targetGain = deck.deckMuted ? 0 : 1;
+      hold(deck.gainNode.gain, now);
       if (typeof deck.gainNode.gain.setValueAtTime === 'function') {
-        deck.gainNode.gain.setValueAtTime(0, startAt);
+        deck.gainNode.gain.setValueAtTime(0, now);
+        if (startAt > now) {
+          deck.gainNode.gain.setValueAtTime(0, startAt);
+        }
       } else {
         deck.gainNode.gain.value = 0;
       }
-      rampTo(deck.gainNode.gain, 1, startAt + RAMP_SEC);
+      rampTo(deck.gainNode.gain, targetGain, startAt + RAMP_SEC);
 
-      src.onended = () => {
-        if (deck.source !== src) return;
-        const endNow = ctx.currentTime;
-        deck.source = null;
-        deck.playing = false;
-        deck.offset = 0;
-        deck.playbackRate = 1;
-        deck.targetPlaybackRate = 1;
-        deck.rateSegment = { t0: endNow, t1: endNow, r0: 1, r1: 1 };
-        deck.returningToNative = false;
-        handleDeckStopped(deck, endNow);
-        notify(deck);
-      };
+      attachOnEnded(deck, src);
 
       src.start(startAt, startOffset);
       notifyAll();
       return true;
+    }
+
+    function layerIn(layerOpts) {
+      const lo = layerOpts || {};
+      const pri = decks[primaryDeckId];
+      const sec = decks[secondaryDeckId()];
+      if (!pri.playing) {
+        return { ok: false, action: 'layer_in', reason: 'primary_not_playing', stage: mixStage };
+      }
+      if (!sec.buffer || sec.duration <= 0) {
+        return { ok: false, action: 'layer_in', reason: 'secondary_empty', stage: mixStage };
+      }
+      if (sec.playing) {
+        return { ok: false, action: 'layer_in', reason: 'secondary_already_playing', stage: mixStage };
+      }
+
+      const now = ctx.currentTime;
+      if (!masterDeckId || !decks[masterDeckId].playing) {
+        masterDeckId = pri.id;
+      }
+      lockMasterAt(now);
+
+      const quantize = lo.quantize === 'bar' || lo.quantize === 'beat' ? lo.quantize : defaultQuantize;
+      const q = getNextQuantizedTime(pri.id, quantize, now);
+      const when = lo.when !== undefined
+        ? Math.max(now, lo.when)
+        : (q && q.ctxTime !== null ? q.ctxTime : now);
+      const targetBeatInBar = q ? ((q.beatIndex % 4) + 4) % 4 : 0;
+      const alignedOffset = lo.offset !== undefined
+        ? lo.offset
+        : computePhaseAlignedOffset(sec, targetBeatInBar);
+
+      mixStage = 'layered';
+      play(sec.id, when, {
+        eqMode: 'layer',
+        filterHz: EQ_LAYER_IN_HZ,
+        offset: alignedOffset,
+      });
+
+      return {
+        ok: true,
+        action: 'layer_in',
+        stage: mixStage,
+        deckId: sec.id,
+        primary: pri.id,
+        secondary: sec.id,
+        when,
+        offset: alignedOffset,
+        filterHz: EQ_LAYER_IN_HZ,
+      };
     }
 
     function pause(deckId) {
@@ -715,6 +1327,10 @@
       const now = ctx.currentTime;
       deck.offset = computePosition(deck, now);
       deck.playing = false;
+      deck.fadingOut = false;
+      deck.fadeEndTime = null;
+      deck.pendingStartAt = null;
+      deck.eqMode = 'queued';
       deck.playbackRate = 1;
       deck.targetPlaybackRate = 1;
       deck.rateSegment = { t0: now, t1: now, r0: 1, r1: 1 };
@@ -730,6 +1346,10 @@
       const now = ctx.currentTime;
       const wasPlaying = deck.playing;
       deck.playing = false;
+      deck.fadingOut = false;
+      deck.fadeEndTime = null;
+      deck.pendingStartAt = null;
+      deck.eqMode = 'queued';
       deck.offset = 0;
       deck.playbackRate = 1;
       deck.targetPlaybackRate = 1;
@@ -874,15 +1494,20 @@
       };
     }
 
-    function getState(deckId) {
-      return snapshotDeck(getDeck(deckId));
+    function getState(deckId, atTime) {
+      return snapshotDeck(getDeck(deckId), atTime);
     }
 
-    function getSnapshot() {
+    function getDeckState(deckId, atTime) {
+      return snapshotDeck(getDeck(deckId), atTime);
+    }
+
+    function getSnapshot(atTime) {
       return {
-        A: snapshotDeck(decks.A),
-        B: snapshotDeck(decks.B),
-        master: getMasterState(),
+        A: snapshotDeck(decks.A, atTime),
+        B: snapshotDeck(decks.B, atTime),
+        master: getMasterState(atTime),
+        mix: getMixState(atTime),
         volume,
         muted,
       };
@@ -917,7 +1542,16 @@
       play,
       pause,
       stop,
+      stopDeck,
       togglePlay,
+      muteDeck,
+      toggleMuteDeck,
+      advanceMixStage,
+      layerIn,
+      bassSwap,
+      clearOld,
+      beatJump,
+      seekTo,
       halfTempo,
       doubleTempo,
       tapTempo,
@@ -929,7 +1563,10 @@
       getBeatInfo,
       getNextQuantizedTime,
       getMasterState,
+      getMixState,
+      setFocusedDeck,
       getState,
+      getDeckState,
       getSnapshot,
       setVolume,
       setMuted,
@@ -940,6 +1577,11 @@
 
   const api = {
     SPECIES,
+    STAGES,
+    EQ_FULL_HZ,
+    EQ_LAYER_IN_HZ,
+    EQ_AIR_OUT_HZ,
+    BEAT_JUMP_SIZES,
     isAudioFile,
     make,
   };

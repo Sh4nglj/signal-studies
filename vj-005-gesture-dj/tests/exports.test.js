@@ -16,7 +16,7 @@ const MODULES = [
   { file: 'hands.js', globalName: 'Hands', keys: ['make'], fnKeys: ['make'] },
   { file: 'demo.js', globalName: 'Demo', keys: ['TRACKS', 'synthesizeTrack', 'synthesizePair'], fnKeys: ['synthesizeTrack', 'synthesizePair'] },
   { file: 'beatgrid.js', globalName: 'Beatgrid', keys: ['MIN_BPM', 'MAX_BPM', 'MIN_RATE', 'MAX_RATE', 'NATIVE_RETURN_SEC', 'resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'], fnKeys: ['resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'] },
-  { file: 'deck.js', globalName: 'Decks', keys: ['SPECIES', 'isAudioFile', 'make'], fnKeys: ['isAudioFile', 'make'] },
+  { file: 'deck.js', globalName: 'Decks', keys: ['SPECIES', 'STAGES', 'EQ_FULL_HZ', 'EQ_LAYER_IN_HZ', 'EQ_AIR_OUT_HZ', 'BEAT_JUMP_SIZES', 'isAudioFile', 'make'], fnKeys: ['isAudioFile', 'make'] },
 ];
 
 test('Dual-export modules attach identically to browser window globals with no CommonJS runtime', () => {

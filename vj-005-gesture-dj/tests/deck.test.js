@@ -411,3 +411,496 @@ test('Async offline analysis via loadFile and loadBufferAsync populates BPM, dow
   engine.play('B');
   assert.ok(Math.abs(engine.getEffectiveBpm('B') - engine.getEffectiveBpm('A')) < 0.05);
 });
+
+test('Mix state exposes explicit primary/secondary/focused roles, stage, and per-deck EQ inspection', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  const { A, B } = Demo.synthesizePair(ctx, { bars: 4 });
+
+  engine.loadBuffer('A', A.buffer, { name: A.name, bpm: 122 });
+  engine.loadBuffer('B', B.buffer, { name: B.name, bpm: 128 });
+
+  assert.deepEqual(Decks.STAGES, ['solo', 'layered', 'swapped']);
+  assert.equal(Decks.EQ_FULL_HZ, 20);
+  assert.equal(Decks.EQ_LAYER_IN_HZ, 260);
+  assert.equal(Decks.EQ_AIR_OUT_HZ, 650);
+  assert.deepEqual(Decks.BEAT_JUMP_SIZES, [-32, -16, -8, -4, 4, 8, 16, 32]);
+
+  const initialMix = engine.getMixState();
+  assert.equal(initialMix.stage, 'solo');
+  assert.equal(initialMix.primary, 'A');
+  assert.equal(initialMix.secondary, 'B');
+  assert.equal(initialMix.focused, 'A');
+  assert.equal(initialMix.nextAction, 'play');
+
+  const stA0 = engine.getDeckState('A');
+  const stB0 = engine.getDeckState('B');
+  assert.equal(stA0.role, 'primary');
+  assert.equal(stA0.focused, true);
+  assert.equal(stA0.eqMode, 'queued');
+  assert.equal(stA0.deckMuted, false);
+  assert.equal(stB0.role, 'secondary');
+  assert.equal(stB0.focused, false);
+  assert.equal(stB0.eqMode, 'queued');
+
+  // Switch focus independently to Deck B and back
+  assert.equal(engine.setFocusedDeck('B'), 'B');
+  assert.equal(engine.getMixState().focused, 'B');
+  assert.equal(engine.getDeckState('B').focused, true);
+  assert.equal(engine.getDeckState('A').focused, false);
+
+  // Starting primary A sets its EQ mode to full-range and next action to Layer In B
+  engine.play('A');
+  assert.equal(engine.getDeckState('A').eqMode, 'full');
+  assert.equal(engine.getDeckState('A').targetFilterHz, 20);
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().nextAction, 'layer_in');
+  assert.match(engine.getMixState().nextActionLabel, /Layer In B/i);
+});
+
+test('Layer In launches queued secondary deck phase-locked on next quantized beat/bar with ~260 Hz HPF and click-free gain ramp', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  const bufA = ctx.createBuffer(2, 48000 * 30, 48000);
+  const bufB = ctx.createBuffer(2, 48000 * 30, 48000);
+
+  engine.loadBuffer('A', bufA, { name: 'Track A', bpm: 120, downbeat: 0.1 });
+  engine.loadBuffer('B', bufB, { name: 'Track B', bpm: 128, downbeat: 0.08 });
+
+  engine.play('A');
+  // Advance to 0.23 s (between downbeat 0.1 s and beat 1 at 0.6 s)
+  ctx.advance(0.23);
+
+  const res = engine.layerIn();
+  assert.equal(res.ok, true);
+  assert.equal(res.stage, 'layered');
+  assert.equal(res.deckId, 'B');
+  assert.ok(Math.abs(res.when - 0.6) < 1e-6, `expected next beat at 0.6s, got ${res.when}`);
+
+  assert.equal(engine.getMixState().stage, 'layered');
+  assert.equal(engine.getMixState().nextAction, 'bass_swap');
+  assert.equal(engine.getMasterState().locked, true);
+  assert.ok(Math.abs(engine.getMasterState().masterBpm - 120) < 1e-6);
+
+  // Per-deck EQ: A remains full-range (20 Hz), B enters through ~260 Hz high-pass
+  assert.equal(engine.getDeckState('A').eqMode, 'full');
+  assert.equal(engine.getDeckState('B').eqMode, 'layer');
+  assert.equal(engine.decks.A.filterNode.frequency.valueAt(0.6), Decks.EQ_FULL_HZ);
+  assert.equal(engine.decks.B.filterNode.frequency.valueAt(0.6), Decks.EQ_LAYER_IN_HZ);
+
+  // Click-free gain ramp on B starting at quantized `when` (0 before 0.6, smooth ramp to 1 after 0.6)
+  assert.equal(engine.decks.B.gainNode.gain.valueAt(0.59), 0);
+  assert.ok(engine.decks.B.gainNode.gain.valueAt(0.6075) > 0.1 && engine.decks.B.gainNode.gain.valueAt(0.6075) < 0.9);
+  assert.ok(Math.abs(engine.decks.B.gainNode.gain.valueAt(0.65) - 1) < 1e-6);
+
+  // Check phase-lock at quantized entry and well into dual-deck playback
+  const sources = ctx.nodesByKind('bufferSource');
+  assert.equal(sources.length, 2);
+  assert.ok(Math.abs(sources[1].starts[0].when - 0.6) < 1e-6);
+
+  ctx.setTime(0.6);
+  const beatA0 = engine.getBeatInfo('A');
+  const beatB0 = engine.getBeatInfo('B');
+  assert.equal(beatA0.beatInBar, 1);
+  assert.equal(beatB0.beatInBar, 1);
+  assert.ok(Math.min(beatA0.beatPhase, 1 - beatA0.beatPhase) < 1e-5);
+  assert.ok(Math.min(beatB0.beatPhase, 1 - beatB0.beatPhase) < 1e-5);
+
+  ctx.advance(3.17);
+  const beatA1 = engine.getBeatInfo('A');
+  const beatB1 = engine.getBeatInfo('B');
+  assert.ok(
+    Math.abs(beatA1.beatPhase - beatB1.beatPhase) < 1e-5,
+    `expected exact phase lock: A=${beatA1.beatPhase}, B=${beatB1.beatPhase}`
+  );
+  assert.equal(beatA1.beatInBar, beatB1.beatInBar);
+
+  // Verify bar quantization mode lands on bar downbeat (beatInBar === 0)
+  const ctxBar = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engBar = Decks.make(ctxBar);
+  engBar.loadBuffer('A', ctxBar.createBuffer(2, 48000 * 30, 48000), { name: 'A', bpm: 120, downbeat: 0 });
+  engBar.loadBuffer('B', ctxBar.createBuffer(2, 48000 * 30, 48000), { name: 'B', bpm: 128, downbeat: 0.05 });
+  engBar.play('A');
+  ctxBar.advance(0.7); // beat 1 of bar 0 -> next bar is at 2.0 s
+  const resBar = engBar.layerIn({ quantize: 'bar' });
+  assert.ok(Math.abs(resBar.when - 2.0) < 1e-6);
+  ctxBar.setTime(2.0);
+  assert.equal(engBar.getBeatInfo('A').beatInBar, 0);
+  assert.equal(engBar.getBeatInfo('B').beatInBar, 0);
+});
+
+test('Bass Swap promotes incoming deck to full-range on quantized beat/bar, shifts outgoing deck to ~650 Hz air layer smoothly, keeps Master BPM locked, and fires onBassSwap', () => {
+  const swapEvents = [];
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx, {
+    onBassSwap: ev => swapEvents.push(ev),
+  });
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track B', bpm: 128, downbeat: 0 });
+
+  engine.play('A');
+  ctx.advance(0.1);
+  engine.layerIn(); // B starts at t = 0.5 s at 260 Hz
+  ctx.setTime(1.2); // mid-beat between 1.0 and 1.5
+
+  const swap = engine.bassSwap();
+  assert.equal(swap.ok, true);
+  assert.equal(swap.stage, 'swapped');
+  assert.equal(swap.from, 'A');
+  assert.equal(swap.to, 'B');
+  assert.ok(Math.abs(swap.when - 1.5) < 1e-6, `expected swap quantized to 1.5 s, got ${swap.when}`);
+
+  // Role rotation & focus follows new Primary B; stage is swapped; Master BPM stays strictly locked at 120
+  const mix = engine.getMixState();
+  assert.equal(mix.stage, 'swapped');
+  assert.equal(mix.primary, 'B');
+  assert.equal(mix.secondary, 'A');
+  assert.equal(mix.focused, 'B');
+  assert.equal(mix.nextAction, 'clear_old');
+  assert.equal(engine.getMasterState().locked, true);
+  assert.equal(engine.getMasterState().masterDeck, 'B');
+  assert.ok(Math.abs(engine.getMasterState().masterBpm - 120) < 1e-6);
+
+  // Per-deck EQ state metadata
+  assert.equal(engine.getDeckState('B').eqMode, 'full');
+  assert.equal(engine.getDeckState('B').targetFilterHz, Decks.EQ_FULL_HZ);
+  assert.equal(engine.getDeckState('A').eqMode, 'air');
+  assert.equal(engine.getDeckState('A').targetFilterHz, Decks.EQ_AIR_OUT_HZ);
+
+  // Filter continuity: before 1.5 s -> A still 20 Hz, B still 260 Hz
+  assert.ok(Math.abs(engine.decks.A.filterNode.frequency.valueAt(1.49) - 20) < 1e-4);
+  assert.ok(Math.abs(engine.decks.B.filterNode.frequency.valueAt(1.49) - 260) < 1e-4);
+
+  // Mid-ramp (1.5175 s) -> smooth exponential interpolation (no abrupt step jump!)
+  const midA = engine.decks.A.filterNode.frequency.valueAt(1.5175);
+  const midB = engine.decks.B.filterNode.frequency.valueAt(1.5175);
+  assert.ok(midA > 40 && midA < 500, `expected smooth mid-ramp HPF on A, got ${midA}`);
+  assert.ok(midB > 30 && midB < 220, `expected smooth mid-ramp HPF on B, got ${midB}`);
+
+  // After ramp (1.6 s) -> A at 650 Hz air layer, B at 20 Hz full-range, both still playing at locked 120 BPM
+  assert.ok(Math.abs(engine.decks.A.filterNode.frequency.valueAt(1.6) - 650) < 1e-4);
+  assert.ok(Math.abs(engine.decks.B.filterNode.frequency.valueAt(1.6) - 20) < 1e-4);
+  ctx.setTime(2.5);
+  assert.ok(Math.abs(engine.getEffectiveBpm('A') - 120) < 1e-4);
+  assert.ok(Math.abs(engine.getEffectiveBpm('B') - 120) < 1e-4);
+
+  // onBassSwap callback emitted cleanly for jellyfish visual impulse pulse
+  assert.equal(swapEvents.length, 1);
+  assert.equal(swapEvents[0].from, 'A');
+  assert.equal(swapEvents[0].to, 'B');
+  assert.ok(Math.abs(swapEvents[0].when - 1.5) < 1e-6);
+  assert.ok(Math.abs(swapEvents[0].delaySec - 0.3) < 1e-6);
+});
+
+test('Clear Old fades outgoing air-layer deck smoothly over 2-4 bars, returns to solo, and triggers surviving primary native-BPM glide', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track B', bpm: 128, downbeat: 0 });
+
+  engine.play('A');
+  ctx.advance(0.1);
+  engine.layerIn(); // B starts at 0.5 s synced to 120 BPM (rate = 120/128)
+  ctx.setTime(1.2);
+  engine.bassSwap(); // swaps at 1.5 s: B becomes Primary full-range, A becomes 650 Hz air Secondary
+  ctx.setTime(2.0);
+
+  // Trigger Clear Old over 2 bars (at 120 BPM, 1 bar = 2.0 s -> 2 bars = 4.0 s fade-out)
+  const clr = engine.clearOld({ bars: 2 });
+  assert.equal(clr.ok, true);
+  assert.equal(clr.deckId, 'A');
+  assert.equal(clr.bars, 2);
+  assert.ok(Math.abs(clr.fadeDurationSec - 4.0) < 1e-5);
+  assert.equal(engine.getDeckState('A').fadingOut, true);
+  assert.equal(engine.getMixState().fadingOutDeck, 'A');
+
+  // Halfway through 4 s fade (t = 4.0 s): A gain is ~0.5, still playing, Master BPM still locked at 120
+  ctx.setTime(4.0);
+  const midGain = engine.decks.A.gainNode.gain.valueAt(4.0);
+  assert.ok(Math.abs(midGain - 0.5) < 0.05, `expected smooth midpoint fade ~0.5, got ${midGain}`);
+  assert.equal(engine.getDeckState('A').playing, true);
+  assert.equal(engine.getMasterState().locked, true);
+
+  // Past fade end (t = 6.02 s): A stops cleanly, stage returns to solo, B begins native BPM glide toward 128 BPM!
+  ctx.setTime(6.02);
+  assert.equal(engine.decks.A.gainNode.gain.valueAt(6.02), 0);
+  assert.equal(engine.getDeckState('A').playing, false);
+  assert.equal(engine.getDeckState('A').fadingOut, false);
+  assert.equal(engine.getDeckState('A').eqMode, 'queued');
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getMixState().secondary, 'A');
+  assert.equal(engine.getMasterState().locked, false);
+  assert.equal(engine.getDeckState('B').returningToNative, true);
+
+  // After 5 s solo glide -> B is cleanly back at native 128 BPM (rate = 1.0)
+  ctx.advance(5.0);
+  assert.ok(Math.abs(engine.getPlaybackRate('B') - 1.0) < 1e-5);
+  assert.ok(Math.abs(engine.getEffectiveBpm('B') - 128) < 1e-3);
+});
+
+test('Dropping Track C into outgoing slot fades old audio smoothly, preserves active Primary, enables endless A<->B<->C mixing, and natural track-end cleans up stage', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx, { loop: false });
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track B', bpm: 126, downbeat: 0 });
+
+  engine.play('A');
+  ctx.advance(0.1);
+  engine.layerIn(); // B starts at 0.5 s
+  ctx.setTime(1.1);
+  engine.bassSwap(); // B is Primary (full-range), A is Secondary (650 Hz air layer)
+  ctx.setTime(2.0);
+
+  const srcA = ctx.nodesByKind('bufferSource')[0];
+  const srcB = ctx.nodesByKind('bufferSource')[1];
+  const bGainEventsBefore = engine.decks.B.gainNode.gain.events.length;
+
+  // Drop Track C onto outgoing Deck A slot while Deck B plays uninterrupted!
+  const bufC = ctx.createBuffer(2, 48000 * 4, 48000); // 4 s short track for natural-end test
+  engine.loadBuffer('A', bufC, { name: 'Track C', bpm: 124, downbeat: 0 });
+
+  // Old Track A source fades out smoothly and stops; Deck B is untouched Primary; stage returns to solo
+  assert.equal(srcA.stopped, true);
+  assert.ok(srcA.stops[0].when > 2.05, `expected accelerated smooth fade-out > 50 ms, got stop at ${srcA.stops[0].when}`);
+  assert.equal(srcB.stopped, false);
+  assert.equal(engine.decks.B.gainNode.gain.events.length, bGainEventsBefore);
+
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getMixState().secondary, 'A');
+  assert.equal(engine.getDeckState('A').name, 'Track C');
+  assert.equal(engine.getDeckState('A').playing, false);
+  assert.equal(engine.getDeckState('A').eqMode, 'queued');
+  assert.equal(engine.getDeckState('B').returningToNative, true);
+
+  // Endless A<->B<->C: Layer In Track C on Deck A, then Bass Swap to make Track C the new Primary!
+  ctx.advance(0.5); // t = 2.5
+  const layerC = engine.layerIn();
+  assert.equal(layerC.ok, true);
+  assert.equal(layerC.deckId, 'A');
+  assert.equal(engine.getMixState().stage, 'layered');
+  assert.equal(engine.getDeckState('A').eqMode, 'layer');
+  assert.equal(engine.decks.A.filterNode.frequency.valueAt(layerC.when), Decks.EQ_LAYER_IN_HZ);
+
+  ctx.setTime(layerC.when + 0.2);
+  const swapC = engine.bassSwap();
+  assert.equal(swapC.ok, true);
+  assert.equal(swapC.from, 'B');
+  assert.equal(swapC.to, 'A');
+  assert.equal(engine.getMixState().primary, 'A');
+  assert.equal(engine.getMixState().secondary, 'B');
+  assert.equal(engine.getDeckState('A').eqMode, 'full');
+  assert.equal(engine.getDeckState('B').eqMode, 'air');
+
+  // Natural track-end of Primary Deck A (4 s buffer) while Secondary Deck B is still playing:
+  // promotes surviving Deck B cleanly to full-range Primary and returns stage to solo!
+  ctx.advance(5.0);
+  assert.equal(engine.getDeckState('A').playing, false);
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getDeckState('B').eqMode, 'full');
+  assert.equal(engine.getDeckState('B').targetFilterHz, Decks.EQ_FULL_HZ);
+});
+
+test('advanceMixStage cycles Solo -> Layer In -> Bass Swap -> Clear Old sequentially while per-deck muteDeck and stopDeck remain independent', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'Track B', bpm: 125, downbeat: 0 });
+
+  // Step 1: idle -> starts Primary A solo
+  const s1 = engine.advanceMixStage();
+  assert.equal(s1.ok, true);
+  assert.equal(s1.action, 'play');
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getDeckState('A').playing, true);
+  assert.equal(engine.getDeckState('B').playing, false);
+
+  // Step 2: solo -> Layer In B
+  ctx.advance(0.2);
+  const s2 = engine.advanceMixStage();
+  assert.equal(s2.ok, true);
+  assert.equal(s2.action, 'layer_in');
+  assert.equal(engine.getMixState().stage, 'layered');
+  assert.equal(engine.getDeckState('B').eqMode, 'layer');
+
+  // Independent per-deck mute on B: silences B smoothly without stopping or changing stage
+  ctx.setTime(1.0);
+  assert.equal(engine.muteDeck('B', true), true);
+  assert.equal(engine.getDeckState('B').deckMuted, true);
+  assert.equal(engine.getDeckState('B').playing, true);
+  assert.equal(engine.getMixState().stage, 'layered');
+  assert.ok(engine.decks.B.gainNode.gain.valueAt(1.03) < 1e-4);
+  assert.ok(Math.abs(engine.decks.A.gainNode.gain.valueAt(1.03) - 1) < 1e-4);
+
+  // Unmute B cleanly restores gain
+  assert.equal(engine.toggleMuteDeck('B'), false);
+  assert.equal(engine.getDeckState('B').deckMuted, false);
+  assert.ok(Math.abs(engine.decks.B.gainNode.gain.valueAt(1.06) - 1) < 1e-4);
+
+  // Step 3: layered -> Bass Swap (B becomes Primary, A becomes 650 Hz air layer)
+  ctx.advance(0.1);
+  const s3 = engine.advanceMixStage();
+  assert.equal(s3.ok, true);
+  assert.equal(s3.action, 'bass_swap');
+  assert.equal(engine.getMixState().stage, 'swapped');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getMixState().secondary, 'A');
+
+  // Step 4: swapped -> Clear Old A
+  ctx.setTime(2.0);
+  const s4 = engine.advanceMixStage();
+  assert.equal(s4.ok, true);
+  assert.equal(s4.action, 'clear_old');
+  assert.equal(engine.getDeckState('A').fadingOut, true);
+  ctx.advance(s4.fadeDurationSec + 0.05);
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getDeckState('A').playing, false);
+  assert.equal(engine.getDeckState('B').playing, true);
+
+  // Independent stopDeck on Primary B when A is re-layered promotes A cleanly to full-range Primary
+  engine.advanceMixStage(); // Layer In A over B
+  ctx.advance(1.0);
+  assert.equal(engine.getMixState().stage, 'layered');
+  engine.stopDeck('B');
+  assert.equal(engine.getDeckState('B').playing, false);
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().primary, 'A');
+  assert.equal(engine.getDeckState('A').eqMode, 'full');
+  assert.equal(engine.getDeckState('A').targetFilterHz, Decks.EQ_FULL_HZ);
+});
+
+test('Quantized Beat Jump (±4, ±8, ±16, ±32) jumps focused deck click-free while preserving exact dual-deck beatgrid phase lock', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  // 64 s tracks so +32 beats (16 s at 120 BPM) stays well inside bounds
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 64, 48000), { name: 'Track A', bpm: 120, downbeat: 0.1 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 64, 48000), { name: 'Track B', bpm: 128, downbeat: 0.08 });
+
+  engine.play('A');
+  ctx.advance(0.15);
+  engine.layerIn(); // B enters phase-locked at t = 0.6 s
+  ctx.setTime(2.37); // mid-beat, both A and B playing phase-locked at 120 BPM
+
+  const srcABefore = engine.decks.A.source;
+  const srcBBefore = engine.decks.B.source;
+  const posABefore = engine.getPosition('A');
+  const phaseABefore = engine.getBeatInfo('A').beatPhase;
+  const phaseBBefore = engine.getBeatInfo('B').beatPhase;
+  assert.ok(Math.abs(phaseABefore - phaseBBefore) < 1e-5);
+
+  // Default focus is Primary A -> beatJump(+8) moves A by +4.0 s, keeps B untouched and phase-locked
+  const j1 = engine.beatJump(8);
+  assert.equal(j1.ok, true);
+  assert.equal(j1.deckId, 'A');
+  assert.equal(j1.beats, 8);
+  assert.ok(Math.abs(engine.getPosition('A') - (posABefore + 4.0)) < 1e-5);
+  assert.equal(engine.decks.B.source, srcBBefore); // B untouched
+  assert.notEqual(engine.decks.A.source, srcABefore); // A restarted smoothly with crossfade
+  assert.equal(srcABefore.stopped, true);
+
+  // Crossfade verification: new source gain ramps 0 -> 1 over ~15 ms (click-free)
+  const newSrcGainA = engine.decks.A.sourceGain;
+  assert.ok(newSrcGainA.gain.valueAt(2.37) < 0.05);
+  assert.ok(newSrcGainA.gain.valueAt(2.3775) > 0.2 && newSrcGainA.gain.valueAt(2.3775) < 0.8);
+  assert.ok(Math.abs(newSrcGainA.gain.valueAt(2.40) - 1) < 1e-5);
+
+  // Exact phase lock preserved immediately AND after advancing time
+  assert.ok(Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-5);
+  ctx.advance(1.23);
+  assert.ok(Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-5);
+
+  // Switch focus to Secondary B and jump across +16, +32, -16, -4 beats at synced playbackRate (120/128)
+  engine.setFocusedDeck('B');
+  const beatDurB = 60 / 128;
+  for (const delta of [16, 32, -16, -4, -8]) {
+    const beforePosB = engine.getPosition('B');
+    const res = engine.beatJump(delta);
+    assert.equal(res.ok, true);
+    assert.equal(res.deckId, 'B');
+    assert.ok(Math.abs(engine.getPosition('B') - (beforePosB + delta * beatDurB)) < 1e-5);
+    assert.ok(Math.abs(engine.getPlaybackRate('B') - 120 / 128) < 1e-6);
+    assert.ok(
+      Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-5,
+      `phase drift after beatJump(${delta}): A=${engine.getBeatInfo('A').beatPhase}, B=${engine.getBeatInfo('B').beatPhase}`
+    );
+  }
+});
+
+test('Quantized seekTo preserves dual-deck beatgrid phase lock and works on queued decks and boundary clamps', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track A', bpm: 120, downbeat: 0.05 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track B', bpm: 128, downbeat: 0.02 });
+
+  // Seeking a stopped/queued deck snaps to its beatgrid and updates cue offset
+  const cueSeek = engine.seekTo(5.1, 'B');
+  assert.equal(cueSeek.ok, true);
+  assert.equal(engine.getDeckState('B').playing, false);
+  const cueBeat = engine.getBeatInfo('B');
+  assert.ok(Math.min(cueBeat.beatPhase, 1 - cueBeat.beatPhase) < 1e-5);
+
+  // Play A, layer in B, then click-seek A to an arbitrary mid-beat target 14.37 s
+  engine.play('A');
+  ctx.advance(0.15);
+  engine.layerIn();
+  ctx.setTime(2.22);
+
+  const seekRes = engine.seekTo(14.37, 'A');
+  assert.equal(seekRes.ok, true);
+  assert.ok(Math.abs(seekRes.position - 14.37) <= 0.251, `expected quantized seek within half beat of 14.37, got ${seekRes.position}`);
+  assert.ok(
+    Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-5,
+    'quantized seekTo must preserve exact phase lock relative to Master'
+  );
+
+  // Boundary underflow jump (-32 beats from near start) stays in bounds [0, duration) AND preserves exact beat phase
+  engine.seekTo(1.2, 'A');
+  const phaseBeforeBoundary = engine.getBeatInfo('A').beatPhase;
+  const under = engine.beatJump(-32, 'A');
+  assert.equal(under.ok, true);
+  assert.ok(under.position >= 0 && under.position < 30);
+  assert.ok(Math.abs(engine.getBeatInfo('A').beatPhase - phaseBeforeBoundary) < 1e-5);
+});
+
+test('Async loadFile onto outgoing air-layer deck keeps Primary uninterrupted, accelerates old fade-out, and preserves solo glide across Beat Jump', async () => {
+  const ctx = createFakeAudioContext({
+    sampleRate: 48000,
+    currentTime: 0,
+    decodeAudioData: async () => Demo.synthesizeTrack(ctx, 0, { bars: 4 }).buffer,
+  });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 30, 48000), { name: 'Track B', bpm: 128, downbeat: 0 });
+
+  engine.play('A');
+  ctx.advance(0.1);
+  engine.layerIn();
+  ctx.setTime(1.1);
+  engine.bassSwap(); // B is Primary (120 BPM locked, rate = 120/128), A is 650 Hz outgoing air layer
+  ctx.setTime(2.0);
+
+  const srcB = engine.decks.B.source;
+  const bGainEventsBefore = engine.decks.B.gainNode.gain.events.length;
+
+  // Drop Track C file onto outgoing Deck A asynchronously
+  const loaded = await engine.loadFile('A', makeFakeFile('track-c.wav', 'audio/wav', 2048), { chunkHops: 400 });
+  assert.equal(loaded.stale, false);
+  assert.equal(engine.getMixState().stage, 'solo');
+  assert.equal(engine.getMixState().primary, 'B');
+  assert.equal(engine.getMixState().secondary, 'A');
+  assert.equal(srcB.stopped, false);
+  assert.equal(engine.decks.B.gainNode.gain.events.length, bGainEventsBefore);
+  assert.equal(engine.getDeckState('B').returningToNative, true);
+
+  // Mid-glide Beat Jump on Primary B preserves remaining native-BPM glide cleanly
+  ctx.advance(2.5);
+  const midRate = engine.getPlaybackRate('B');
+  assert.ok(midRate > 120 / 128 && midRate < 1.0);
+  const jmp = engine.beatJump(4, 'B');
+  assert.equal(jmp.ok, true);
+  assert.ok(Math.abs(engine.getPlaybackRate('B') - midRate) < 1e-5);
+  ctx.advance(2.6);
+  assert.ok(Math.abs(engine.getPlaybackRate('B') - 1.0) < 1e-5);
+});

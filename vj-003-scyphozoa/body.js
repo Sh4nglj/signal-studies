@@ -56,7 +56,14 @@
   }
   vec2 toClip(vec2 e){return (e*uPx+uPan)/(uRes*.5);}
   float grown(float u){return smoothstep(uFront+.05,uFront-.05,u);}
-  vec4 F(vec2 p,float lod){vec2 q=p/EXT*.5+.5;return mix(textureLod(uFA,q,lod),textureLod(uFB,q,lod),grown(length(p)));}
+  vec4 F(vec2 p,float lod){
+    vec2 q=p/EXT*.5+.5;
+    if(uFront<0.)return textureLod(uFA,q,lod);
+    float g=grown(length(p));
+    if(g<=0.)return textureLod(uFA,q,lod);
+    if(g>=1.)return textureLod(uFB,q,lod);
+    return mix(textureLod(uFA,q,lod),textureLod(uFB,q,lod),g);
+  }
   float packet(float u,float th){
     float s=0.;for(int i=0;i<NP;i++){vec4 p=uPulse[i];if(p.z<=0.)continue;float x=(u-p.x*.95+.02)/.055;s+=p.z*exp(-x*x)*step(0.,p.x);}
     float k=floor((th/TAU+.5)*220.),h=fract(sin(k*12.9898)*43758.547),g=fract(h*57.31);
@@ -248,7 +255,7 @@
     o=vec4(clamp(y+w*.42,0.,1.),clamp(a.a,0.,1.),0.,1.);
   }`;
 
-  function start(gl, opt) {
+  function start(gl, opt, saved) {
     opt = opt || {};
     let hf = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
     const small = Math.min(screen.width, screen.height) < 700, FS = opt.field || (small ? 1024 : 2048), ND = 3600, NR = 128, NC = 36, ZOOM = .80;
@@ -260,27 +267,54 @@
     jobs.forEach(([o, a, b]) => { if (!gl.getProgramParameter(o.p, gl.LINK_STATUS)) throw new Error([gl.getProgramInfoLog(o.p), gl.getShaderInfoLog(a), gl.getShaderInfoLog(b)].join('\n')); const n = gl.getProgramParameter(o.p, gl.ACTIVE_UNIFORMS); for (let i = 0; i < n; i++) { const k = gl.getActiveUniform(o.p, i).name; o.u[k.replace('[0]', '')] = gl.getUniformLocation(o.p, k); } });
     const empty = gl.createVertexArray();
     function buf(data, size) { const v = gl.createVertexArray(), b = gl.createBuffer(); gl.bindVertexArray(v); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, size, gl.FLOAT, false, 0, 0); return { v, b, n: data.length / size }; }
-    // disc mesh
-    const disc = (() => { const nu = 44, na = 256, a = []; for (let i = 0; i < nu; i++) for (let j = 0; j < na; j++) { const u0 = i / nu * 1.002, u1 = (i + 1) / nu * 1.002, t0 = j / na * TAU, t1 = (j + 1) / na * TAU, q = (u, t) => [Math.cos(t) * u, Math.sin(t) * u]; const A = q(u0, t0), B = q(u1, t0), C = q(u0, t1), D = q(u1, t1); a.push(...A, ...B, ...C, ...C, ...B, ...D); } return buf(new Float32Array(a), 2); })();
+    // disc meshes (full and lite)
+    const makeDisc = (nu, na) => { const a = []; for (let i = 0; i < nu; i++) for (let j = 0; j < na; j++) { const u0 = i / nu * 1.002, u1 = (i + 1) / nu * 1.002, t0 = j / na * TAU, t1 = (j + 1) / na * TAU, q = (u, t) => [Math.cos(t) * u, Math.sin(t) * u]; const A = q(u0, t0), B = q(u1, t0), C = q(u0, t1), D = q(u1, t1); a.push(...A, ...B, ...C, ...C, ...B, ...D); } return buf(new Float32Array(a), 2); };
+    const disc = makeDisc(44, 256), discLite = makeDisc(24, 128);
     const strip = n => { const a = []; for (let j = 0; j <= n; j++) a.push(j / n, -1, j / n, 1); return buf(new Float32Array(a), 2); };
-    const film = (() => { const J = 150, K = 12, a = []; for (let j = 0; j < J; j++) for (let k = 0; k < K; k++) { const s0 = j / J, s1 = (j + 1) / J, x0 = k / K * 2 - 1, x1 = (k + 1) / K * 2 - 1; a.push(s0, x0, s1, x0, s0, x1, s0, x1, s1, x0, s1, x1); } return buf(new Float32Array(a), 2); })();
-    const S = { ray: strip(120), ring: strip(small ? 420 : 720), tent: strip(56), rib: strip(6), seg: strip(1) };
+    const makeFilm = (J, K) => { const a = []; for (let j = 0; j < J; j++) for (let k = 0; k < K; k++) { const s0 = j / J, s1 = (j + 1) / J, x0 = k / K * 2 - 1, x1 = (k + 1) / K * 2 - 1; a.push(s0, x0, s1, x0, s0, x1, s0, x1, s1, x0, s1, x1); } return buf(new Float32Array(a), 2); };
+    const film = makeFilm(150, 12), filmLite = makeFilm(75, 6);
+    const S = { ray: strip(120), rayLite: strip(64), ring: strip(small ? 420 : 720), ringLite: strip(280), tent: strip(56), tentLite: strip(28), rib: strip(6), seg: strip(1) };
     let dots = null;
 
     function tex(w, h, int, fmt, type, data, filt, mip) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, int, w, h, 0, fmt, type, data); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, mip ? gl.LINEAR_MIPMAP_LINEAR : filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filt); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; }
     function target(w, h) { const t = hf ? tex(w, h, gl.RGBA16F, gl.RGBA, gl.HALF_FLOAT, null, gl.LINEAR) : tex(w, h, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.LINEAR), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); if (hf && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) { hf = null; gl.deleteTexture(t); gl.deleteFramebuffer(f); return target(w, h); } gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT); return { t, f, w, h, free() { gl.deleteTexture(t); gl.deleteFramebuffer(f); } }; }
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-    function use(p, set) { gl.useProgram(p.p); let unit = 0; for (const k in set) { const l = p.u[k]; if (l === undefined) continue; const v = set[k]; if (v instanceof WebGLTexture) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, v); gl.uniform1i(l, unit++); } else if (typeof v === 'number') (k === 'uKind' || k === 'uTrace') ? gl.uniform1i(l, v) : gl.uniform1f(l, v); else if (v.length === 2) gl.uniform2fv(l, v); else gl.uniform4fv(l, v); } }
+    function apply(p, set, unit) { for (const k in set) { const l = p.u[k]; if (l === undefined) continue; const v = set[k]; if (v instanceof WebGLTexture) { gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, v); gl.uniform1i(l, unit++); } else if (typeof v === 'number') (k === 'uKind' || k === 'uTrace') ? gl.uniform1i(l, v) : gl.uniform1f(l, v); else if (v.length === 2) gl.uniform2fv(l, v); else gl.uniform4fv(l, v); } return unit; }
+    function use(p, base, extra) { gl.useProgram(p.p); const unit = apply(p, base, 0); if (extra) apply(p, extra, unit); }
     function full(p, set, dst, w, h) { gl.bindFramebuffer(gl.FRAMEBUFFER, dst); gl.viewport(0, 0, w, h); gl.disable(gl.BLEND); gl.bindVertexArray(empty); use(p, set); gl.drawArrays(gl.TRIANGLES, 0, 3); }
 
-    // fields are built on demand and kept
-    const field = Fields.draw.map(() => null), seeds = Fields.draw.map(() => 3);
-    function build(k) {
-      const c = Fields.draw[k](FS, seeds[k]), src = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, src); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    // fields are built asynchronously off-thread when possible and kept; sync build() serves immediate first-use fallback
+    const field = Fields.draw.map(() => null), seeds = saved && saved.seeds ? saved.seeds.slice() : Fields.draw.map(() => 3), baking = Fields.draw.map(() => 0);
+    let disposed = false;
+    function upload(k, c, seed) {
+      if (disposed || gl.isContextLost()) { if (c && typeof c.close === 'function') c.close(); return null; }
+      const src = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, src); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, c);
+      if (c && typeof c.close === 'function') c.close();
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
       const t = tex(FS, FS, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, null, gl.LINEAR, true), f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-      full(P.compose, { uC: src, uKind: k, uSeed: seeds[k] * 7.3 + k }, f, FS, FS); gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); gl.deleteFramebuffer(f); gl.deleteTexture(src);
+      full(P.compose, { uC: src, uKind: k, uSeed: seed * 7.3 + k }, f, FS, FS); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.bindTexture(gl.TEXTURE_2D, t); gl.generateMipmap(gl.TEXTURE_2D); gl.deleteFramebuffer(f); gl.deleteTexture(src);
       if (field[k]) gl.deleteTexture(field[k]); field[k] = t; return t;
+    }
+    function build(k) { baking[k]++; return upload(k, Fields.draw[k](FS, seeds[k]), seeds[k]); }
+    function prepare(k) {
+      if (disposed || field[k]) return Promise.resolve(field[k]);
+      const seed = seeds[k], gen = ++baking[k];
+      if (!Fields.bakeAsync) return Promise.resolve(build(k));
+      return Fields.bakeAsync(k, FS, seed).then(img => {
+        if (disposed || baking[k] !== gen || seeds[k] !== seed) { if (img && typeof img.close === 'function') img.close(); return field[k]; }
+        return upload(k, img, seed);
+      });
+    }
+    function reseed(k, v) {
+      const old = seeds[k]; seeds[k] = v;
+      if (old !== v && !seeds.includes(old) && Fields.evict) Fields.evict(old);
+      if (disposed) return Promise.resolve(null);
+      if (!Fields.bakeAsync) return Promise.resolve(build(k));
+      const gen = ++baking[k];
+      return Fields.bakeAsync(k, FS, v).then(img => {
+        if (disposed || baking[k] !== gen || seeds[k] !== v) { if (img && typeof img.close === 'function') img.close(); return field[k]; }
+        return upload(k, img, v);
+      });
     }
     const get = k => field[k] || build(k);
 
@@ -332,42 +366,72 @@
       bolt.set(new Float32Array(out));
     }
 
-    let lite = small;
-    let common = null;
+    let lite = saved && saved.lite !== undefined ? saved.lite : small;
+    const resArr = [0, 0], cArr = [0, 0], dArr = [0, 0], webFibs = [[21, 1], [34, 1], [55, .8]], limbPairs = [[0, 0], [0, 0]];
+    const common = { uPulse: null, uLag: 0, uTwist: 0, uT: 0, uIdle: 0, uRes: resArr, uTilt: null, uPan: null, uPx: 0, uFA: null, uFB: null, uFront: -1, uSq: 0, uFlesh: 0, uAlarm: 0, uStep19: 0, uDim: 1, uNoise: 0 };
+    const uWater = { uN: 0, uCols: 0, uStep: 0, uWid: .0011, uA: 0 };
+    const uArms = { uN: 1400, uLen: 0, uWid: .0010, uA: 0 };
+    const uTent = { uN: 0, uLen: 0, uAmp: 0, uWid: 0, uKnob: 0, uBead: 0, uClust: 0, uA: 0 };
+    const uVeil = { uLen: 0, uWv: 0, uHook: 0, uRow: 0, uA: 0 };
+    const uSurf = { uA: 0, uGloss: 0, uFlow: 0, uEdge: 0, uEdgeW: 0 };
+    const uRing = { uN: NC, uA: 0, uRelief: 1, uFlow: 0 };
+    const uRay = { uN: NR, uA: 0, uRelief: 1, uFlow: 0 };
+    const uWeb = { uN: 1300, uFib: 21, uDiv: 0, uA: 0, uRelief: 1, uFlow: 0 };
+    const uDot = { uN: ND, uLay: 0, uDiv: 0, uA: 0, uGap: 0, uFlow: 0, uGain: 1.25 };
+    const uBolt = { uTrace: 0, uA: 0, uWid: .0042, uHead: 0 };
+    const uFeed = { uP: null, uN: null, uDecay: 0, uGrow: 0, uSpin: 0, uC: cArr, uAsp: 1 };
+    const uBlur = { uS: null, uD: dArr };
+    const uFinal = { uA: null, uTr: null, uB: null, uTrail: 0, uGlow: 0, uFocus: 1 };
+    const uPiv = { uA: 0, uStep: 0, uCols: 0, uN: 0 };
+    const uTrace = { uTrace: 1, uA: 0, uWid: .0125, uGrow: 0 };
+    function go(p, g, set, mode, inst) { use(p, common, set); gl.bindVertexArray(g.v); inst ? gl.drawArraysInstanced(mode, 0, g.n, inst) : gl.drawArrays(mode, 0, g.n); }
     function light(s, out) {
-      const px = .5 * Math.min(W, H) * .86 * s.zoom; common = { uPulse: s.pulses, uLag: s.lag, uTwist: s.twist, uT: s.t, uIdle: s.idle, uRes: [W, H], uTilt: s.tilt, uPan: s.pan, uPx: px, uFA: get(s.a), uFB: get(s.b), uFront: s.front, uSq: s.sq, uFlesh: s.flesh, uAlarm: s.alarm, uStep19: s.step19, uDim: s.dim, uNoise: s.noise };
+      if (disposed || gl.isContextLost()) return;
+      const px = .5 * Math.min(W, H) * .86 * s.zoom, fa = get(s.a), fb = s.front < 0 || s.b === s.a ? fa : get(s.b);
+      resArr[0] = W; resArr[1] = H;
+      common.uPulse = s.pulses; common.uLag = s.lag; common.uTwist = s.twist; common.uT = s.t; common.uIdle = s.idle;
+      common.uTilt = s.tilt; common.uPan = s.pan; common.uPx = px; common.uFA = fa; common.uFB = fb; common.uFront = s.front;
+      common.uSq = s.sq; common.uFlesh = s.flesh; common.uAlarm = s.alarm; common.uStep19 = s.step19; common.uDim = s.dim; common.uNoise = s.noise;
       gl.bindFramebuffer(gl.FRAMEBUFFER, T.acc.f); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
-      const go = (p, g, set, mode, inst) => { use(p, Object.assign({}, common, set)); gl.bindVertexArray(g.v); inst ? gl.drawArraysInstanced(mode, 0, g.n, inst) : gl.drawArrays(mode, 0, g.n); };
       const TS = gl.TRIANGLE_STRIP;
-      if (s.water > .004) { const st = dots.gap * 1.55 / Math.min(1, s.zoom), cols = Math.ceil(2 * dots.ax / s.zoom / st) + 1 | 1, rows = Math.ceil(2 * dots.ay / s.zoom / st) + 1 | 1; go(P.line4, S.seg, { uN: cols * rows, uCols: cols, uStep: st, uWid: .0011, uA: s.water }, TS, cols * rows); }
-      [[s.a, 1 - s.mix], [s.b, s.mix]].forEach(e => {
-        const l = LIMB[e[0]], w = e[1] * s.limbs; if (w < .004) return; const g = .25 + .75 * e[1], nl = lite && l.n > 300 && !l.clust ? l.n >> 1 : l.n;
-        if (l.arms) go(P.line3, S.rib, { uN: 1400, uLen: 1.42 * g, uWid: .0010, uA: w * .8 }, TS, 1400);
-        go(P.line2, S.tent, { uN: nl, uLen: l.len * g, uAmp: l.amp, uWid: l.wid, uKnob: l.knob, uBead: l.bead, uClust: l.clust || 0, uA: w * l.a * (nl < l.n ? 1.35 : 1) }, TS, nl);
-        if (l.veil && s.veil > .004) go(P.veil, film, { uLen: l.veil[0] * g, uWv: l.veil[1], uHook: l.veil[2], uRow: l.row, uA: e[1] * s.veil }, gl.TRIANGLES, 4);
-      });
-      go(P.surf, disc, { uA: s.surf, uGloss: s.gloss, uFlow: s.flow, uEdge: s.edge, uEdgeW: s.edgeW }, gl.TRIANGLES);
-      if (s.rings > .004) go(P.line1, S.ring, { uN: NC, uA: s.rings, uRelief: s.relief, uFlow: s.flow }, TS, NC);
-      if (s.rays > .004) go(P.line0, S.ray, { uN: NR, uA: s.rays, uRelief: s.relief, uFlow: s.flow }, TS, NR);
-      if (s.web > .004) [[21, 1], [34, 1], [55, .8]].forEach(f => go(P.line5, S.seg, { uN: 1300, uFib: f[0], uDiv: s.div * ND / 1300, uA: s.web * f[1], uRelief: s.relief, uFlow: s.flow }, TS, 1300));
-      if (s.dots > .004) go(P.dot, dots, { uN: mixN(s.lay), uLay: s.lay, uDiv: s.div, uA: s.dots, uGap: dots.gap, uFlow: s.flow, uGain: 1.25 }, gl.POINTS);
-      if (s.bolt > .01 && bolt.n) { use(P.seg, Object.assign({}, common, { uTrace: 0, uA: s.bolt, uWid: .0042, uHead: s.head })); gl.bindVertexArray(bolt.v); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, bolt.n); }
+      if (s.water > .004) { const st = dots.gap * (lite ? 2.1 : 1.55) / Math.min(1, s.zoom), cols = Math.ceil(2 * dots.ax / s.zoom / st) + 1 | 1, rows = Math.ceil(2 * dots.ay / s.zoom / st) + 1 | 1; uWater.uN = cols * rows; uWater.uCols = cols; uWater.uStep = st; uWater.uA = s.water; go(P.line4, S.seg, uWater, TS, cols * rows); }
+      limbPairs[0][0] = s.a; limbPairs[0][1] = 1 - s.mix; limbPairs[1][0] = s.b; limbPairs[1][1] = s.mix;
+      for (let idx = 0; idx < 2; idx++) {
+        const e = limbPairs[idx], l = LIMB[e[0]], w = e[1] * s.limbs; if (w < .004) continue;
+        const g = .25 + .75 * e[1], nl = lite ? (l.clust ? Math.round(l.n * 2 / 3) : l.n >= 64 ? l.n >> 1 : l.n) : l.n;
+        if (l.arms) { const na = lite ? 720 : 1400; uArms.uN = na; uArms.uLen = 1.42 * g; uArms.uWid = lite ? .0014 : .0010; uArms.uA = w * .8; go(P.line3, S.rib, uArms, TS, na); }
+        uTent.uN = nl; uTent.uLen = l.len * g; uTent.uAmp = l.amp; uTent.uWid = l.wid; uTent.uKnob = l.knob; uTent.uBead = l.bead; uTent.uClust = l.clust || 0; uTent.uA = w * l.a * (nl < l.n ? 1.35 : 1);
+        go(P.line2, lite ? S.tentLite : S.tent, uTent, TS, nl);
+        if (l.veil && s.veil > .004) { uVeil.uLen = l.veil[0] * g; uVeil.uWv = l.veil[1]; uVeil.uHook = l.veil[2]; uVeil.uRow = l.row; uVeil.uA = e[1] * s.veil; go(P.veil, lite ? filmLite : film, uVeil, gl.TRIANGLES, 4); }
+      }
+      uSurf.uA = s.surf; uSurf.uGloss = s.gloss; uSurf.uFlow = s.flow; uSurf.uEdge = s.edge; uSurf.uEdgeW = s.edgeW;
+      go(P.surf, lite ? discLite : disc, uSurf, gl.TRIANGLES);
+      if (s.rings > .004) { const nc = lite ? 24 : NC; uRing.uN = nc; uRing.uA = s.rings; uRing.uRelief = s.relief; uRing.uFlow = s.flow; go(P.line1, lite ? S.ringLite : S.ring, uRing, TS, nc); }
+      if (s.rays > .004) { const nr = lite ? 80 : NR; uRay.uN = nr; uRay.uA = s.rays; uRay.uRelief = s.relief; uRay.uFlow = s.flow; go(P.line0, lite ? S.rayLite : S.ray, uRay, TS, nr); }
+      if (s.web > .004) { const nw = lite ? 720 : 1300; uWeb.uN = nw; uWeb.uDiv = s.div * ND / nw; uWeb.uRelief = s.relief; uWeb.uFlow = s.flow; for (let i = 0; i < 3; i++) { uWeb.uFib = webFibs[i][0]; uWeb.uA = s.web * webFibs[i][1]; go(P.line5, S.seg, uWeb, TS, nw); } }
+      if (s.dots > .004) { uDot.uN = mixN(s.lay); uDot.uLay = s.lay; uDot.uDiv = s.div; uDot.uA = s.dots; uDot.uGap = dots.gap; uDot.uFlow = s.flow; go(P.dot, dots, uDot, gl.POINTS); }
+      if (s.bolt > .01 && bolt.n) { uBolt.uA = s.bolt; uBolt.uHead = s.head; use(P.seg, common, uBolt); gl.bindVertexArray(bolt.v); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, bolt.n); }
       gl.disable(gl.BLEND);
-      const c = [.5 + s.pan[0] / W, .5 + s.pan[1] / H];
-      full(P.feed, { uP: T.f0.t, uN: T.acc.t, uDecay: s.cut ? 0 : Math.exp(-s.dt / s.tail), uGrow: Math.exp(-s.dt * s.grow), uSpin: s.dt * s.spin, uC: c, uAsp: W / H }, T.f1.f, T.f1.w, T.f1.h);
+      cArr[0] = .5 + s.pan[0] / W; cArr[1] = .5 + s.pan[1] / H;
+      uFeed.uP = T.f0.t; uFeed.uN = T.acc.t; uFeed.uDecay = s.cut ? 0 : Math.exp(-s.dt / s.tail); uFeed.uGrow = Math.exp(-s.dt * s.grow); uFeed.uSpin = s.dt * s.spin; uFeed.uAsp = W / H;
+      full(P.feed, uFeed, T.f1.f, T.f1.w, T.f1.h);
       const k = T.f0; T.f0 = T.f1; T.f1 = k;
-      full(P.blur, { uS: T.acc.t, uD: [1.6 / T.b0.w, 0] }, T.b0.f, T.b0.w, T.b0.h); full(P.blur, { uS: T.b0.t, uD: [0, 1.6 / T.b0.h] }, T.b1.f, T.b1.w, T.b1.h);
-      full(P.blur, { uS: T.b1.t, uD: [3.6 / T.b0.w, 0] }, T.b0.f, T.b0.w, T.b0.h); full(P.blur, { uS: T.b0.t, uD: [0, 3.6 / T.b0.h] }, T.b1.f, T.b1.w, T.b1.h);
-      full(P.final, { uA: T.acc.t, uTr: T.f0.t, uB: T.b1.t, uTrail: s.trail, uGlow: s.glow, uFocus: s.focus === undefined ? 1 : s.focus }, out.f, W, H);
+      uBlur.uS = T.acc.t; dArr[0] = 1.6 / T.b0.w; dArr[1] = 0; full(P.blur, uBlur, T.b0.f, T.b0.w, T.b0.h);
+      uBlur.uS = T.b0.t; dArr[0] = 0; dArr[1] = 1.6 / T.b0.h; full(P.blur, uBlur, T.b1.f, T.b1.w, T.b1.h);
+      uBlur.uS = T.b1.t; dArr[0] = 3.6 / T.b0.w; dArr[1] = 0; full(P.blur, uBlur, T.b0.f, T.b0.w, T.b0.h);
+      uBlur.uS = T.b0.t; dArr[0] = 0; dArr[1] = 3.6 / T.b0.h; full(P.blur, uBlur, T.b1.f, T.b1.w, T.b1.h);
+      uFinal.uA = T.acc.t; uFinal.uTr = T.f0.t; uFinal.uB = T.b1.t; uFinal.uTrail = s.trail; uFinal.uGlow = s.glow; uFinal.uFocus = s.focus === undefined ? 1 : s.focus;
+      full(P.final, uFinal, out.f, W, H);
     }
     // the spiral needs fewer dots than the frame-filling matrix
     const mixN = lay => ND * (1 - .62 * Math.max(0, Math.min(1, lay)));
     /* measured lines and arrows, printed in ink on top of the paper */
     function ink(s) {
-      if (s.piv > .01) { const st = .125 / Math.min(1, s.zoom), cols = Math.ceil(2 * dots.ax / s.zoom / st) | 1, rows = Math.ceil(2 * dots.ay / s.zoom / st) | 1; use(P.piv, Object.assign({}, common, { uA: s.piv, uStep: st, uCols: cols, uN: cols * rows })); gl.bindVertexArray(empty); gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, cols * rows); }
-      if (s.trace > .01) { traceNet(seeds[2]); use(P.seg, Object.assign({}, common, { uTrace: 1, uA: s.trace, uWid: .0125, uGrow: s.grown })); gl.bindVertexArray(trace.v); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, trace.n); }
+      if (disposed || gl.isContextLost()) return;
+      if (s.piv > .01) { const st = (lite ? .165 : .125) / Math.min(1, s.zoom), cols = Math.ceil(2 * dots.ax / s.zoom / st) | 1, rows = Math.ceil(2 * dots.ay / s.zoom / st) | 1; uPiv.uA = s.piv; uPiv.uStep = st; uPiv.uCols = cols; uPiv.uN = cols * rows; use(P.piv, common, uPiv); gl.bindVertexArray(empty); gl.drawArraysInstanced(gl.TRIANGLES, 0, 18, cols * rows); }
+      if (s.trace > .01) { traceNet(seeds[2]); uTrace.uA = s.trace; uTrace.uGrow = s.grown; use(P.seg, common, uTrace); gl.bindVertexArray(trace.v); gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, trace.n); }
     }
-    return { light, ink, resize, get, set lite(v) { lite = v; }, get lite() { return lite; }, strike(angle, forks, jag) { strike(seeds[0], angle, forks, jag); }, reseed(k, v) { seeds[k] = v; build(k); }, seeds, NP, ND, float: !!hf };
+    return { light, ink, resize, get, prepare, dispose() { disposed = true; }, set lite(v) { lite = v; }, get lite() { return lite; }, strike(angle, forks, jag) { if (!disposed && !gl.isContextLost()) strike(seeds[0], angle, forks, jag); }, reseed, seeds, NP, ND, float: !!hf };
   }
   window.Jelly = { start, NP, RIM };
 })();

@@ -875,3 +875,392 @@ test('Hand Tracking: camera monitor mirror initializes auto-levels cleanly witho
 
   hands.stop();
 });
+
+test('Conditioner: slow palm turn through neutral ramps Tone smoothly from 0 with no +/-0.22 cliff', () => {
+  const ride = Ride.make();
+  const knob = { force: 0.5, colour: 0 };
+  const both = { apart: 0, tilt: 0 };
+  const dt = 0.02;
+
+  // Create a synthetic hand past the 0.12 s age gate
+  const hand = { x: 0.5, y: 0.5, size: 0.14, gap: 0.5, facing: -1, open: 1, shut: false, wide: true, age: 0.5 };
+  for (let i = 0; i < 10; i++) ride.step(dt, [hand], both, knob);
+
+  // Sweep facing slowly from -1.0 to +1.0 in 0.02 increments
+  const samples = [];
+  for (let k = -50; k <= 50; k++) {
+    const f = +(k * 0.02).toFixed(4);
+    hand.facing = f;
+    ride.step(dt, [hand], both, knob);
+    samples.push({ facing: f, aim: ride.aim.colour, out: ride.colour });
+  }
+
+  // Inside neutral deadband |facing| <= 0.18 -> Tone aim must be exactly 0
+  for (const s of samples) {
+    if (Math.abs(s.facing) <= 0.18) {
+      assert.equal(s.aim, 0, `expected Tone aim === 0 inside neutral band (facing=${s.facing}), got ${s.aim}`);
+    }
+  }
+
+  // Outside neutral deadband, Tone aim must be continuous with zero cliff across +/-0.22
+  let maxStep = 0;
+  let maxNearBandStep = 0;
+  for (let i = 1; i < samples.length; i++) {
+    const prev = samples[i - 1];
+    const curr = samples[i];
+    const delta = curr.aim - prev.aim;
+    assert.ok(delta >= -1e-9, `Tone aim must be monotonically non-decreasing (${prev.facing} -> ${curr.facing}: ${prev.aim} -> ${curr.aim})`);
+    if (delta > maxStep) maxStep = delta;
+    if (Math.abs(curr.facing) <= 0.30 && delta > maxNearBandStep) maxNearBandStep = delta;
+  }
+  assert.ok(maxNearBandStep < 0.04, `expected no discontinuity cliff near deadband edge (max step < 0.04), got ${maxNearBandStep.toFixed(4)}`);
+  assert.ok(maxStep < 0.06, `expected smooth continuous ramp everywhere (max step < 0.06), got ${maxStep.toFixed(4)}`);
+
+  // Endpoints must still reach full Heavy (-1) and Crisp (+1) and stay odd-symmetric
+  assert.ok(samples[0].aim <= -0.99, `expected facing=-1 to reach -1, got ${samples[0].aim}`);
+  assert.ok(samples[samples.length - 1].aim >= 0.99, `expected facing=+1 to reach +1, got ${samples[samples.length - 1].aim}`);
+  const pos50 = samples.find(s => Math.abs(s.facing - 0.5) < 1e-6);
+  const neg50 = samples.find(s => Math.abs(s.facing + 0.5) < 1e-6);
+  assert.ok(pos50.aim > 0.2 && pos50.aim < 0.6, `expected moderate Tone at facing=0.5, got ${pos50.aim}`);
+  assert.ok(Math.abs(pos50.aim + neg50.aim) < 1e-6, `expected symmetric deadband ramp, got ${pos50.aim} vs ${neg50.aim}`);
+});
+
+test('Conditioner: pre-Sink Intensity lookback retains a consistent ~0.50 s time window across 60 Hz, 120 Hz, and 240 Hz', () => {
+  function runAtHz(hz) {
+    const ride = Ride.make();
+    const knob = { force: 0.5, colour: 0 };
+    const both = { apart: 0, tilt: 0 };
+    const dt = 1 / hz;
+    const hand = { x: 0.5, y: 0.5, size: 0.14, gap: 0.90, facing: 0, open: 1, shut: false, wide: true, age: 0.5 };
+
+    // 0.60 s of steady high Intensity (0.90)
+    for (let i = 0; i < Math.round(0.60 * hz); i++) ride.step(dt, [hand], both, knob);
+    assert.ok(ride.aim.force > 0.80, `${hz} Hz: expected high Intensity before curl, got ${ride.aim.force}`);
+
+    // 0.34 s of pre-fist finger dip to 0.20 (still open, not yet fist)
+    // Total time to fist latch (~0.105 s) is ~0.445 s < 0.50 s, so 0.50 s lookback MUST still recover ~0.85,
+    // whereas a 90-frame cap at 240 Hz only spans 0.375 s and loses the pre-curl Intensity!
+    hand.gap = 0.20;
+    for (let i = 0; i < Math.round(0.34 * hz); i++) ride.step(dt, [hand], both, knob);
+    assert.ok(ride.aim.force < 0.30, `${hz} Hz: expected Intensity to dip during pre-fist curl, got ${ride.aim.force}`);
+
+    // Close stationary fist for 0.16 s to latch Sink
+    hand.shut = true;
+    hand.wide = false;
+    for (let i = 0; i < Math.round(0.16 * hz); i++) ride.step(dt, [hand], both, knob);
+    assert.equal(ride.shut, true, `${hz} Hz: expected Sink to latch`);
+    return ride.aim.force;
+  }
+
+  const f60 = runAtHz(60);
+  const f120 = runAtHz(120);
+  const f240 = runAtHz(240);
+
+  assert.ok(f60 > 0.78, `60 Hz: expected pre-Sink lookback to restore high Intensity (>0.78), got ${f60}`);
+  assert.ok(f120 > 0.78, `120 Hz: expected pre-Sink lookback to restore high Intensity (>0.78), got ${f120}`);
+  assert.ok(f240 > 0.78, `240 Hz: expected pre-Sink lookback to restore high Intensity (>0.78), got ${f240}`);
+  assert.ok(Math.abs(f60 - f120) < 0.05 && Math.abs(f60 - f240) < 0.05,
+    `expected 60/120/240 Hz restored Intensity to match within 0.05, got 60=${f60.toFixed(3)}, 120=${f120.toFixed(3)}, 240=${f240.toFixed(3)}`);
+});
+
+test('Hand Tracking -> Conditioner (Quantize OFF): retains 3D fist protection, entry age gate, flip blanking, dt-independent smoothing, and hand-leave persistence', () => {
+  const dt = 0.02;
+
+  // 1. Entry age gate + 3D fist protection vs true fist immediate attenuation
+  const hands = Hands.make();
+  const ride = Ride.make();
+  const knob = { force: 0.5, colour: 0 };
+  let tMs = 1000;
+
+  // Newly entering hand for 0.08 s (< 0.12 s age gate) must NOT move force/colour yet
+  for (let i = 0; i < 4; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 1, gap: 0.95, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.on, false, 'Quantize OFF must enforce 0.12 s entry age gate');
+  assert.ok(Math.abs(ride.force - 0.5) < 0.01, `expected force to hold during entry age gate, got ${ride.force}`);
+  assert.equal(ride.level, 1, 'initial Quantize OFF level must be 1');
+
+  // Continue past age gate -> hand takes control
+  for (let i = 0; i < 20; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 1, gap: 0.90, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.on, true);
+  assert.ok(ride.force > 0.75, `expected Quantize OFF Intensity to track hand, got ${ride.force}`);
+  assert.ok(ride.colour > 0.70, `expected Quantize OFF Tone to track hand, got ${ride.colour}`);
+
+  // Tight thumb-index pinch with curled fingers (3D pinchWorld=0.12 < 0.27): MUST NOT falsely silence!
+  for (let i = 0; i < 20; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 0.05, gap: 0.05, palm: 1, pinchWorld: 0.12 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.shut, false, 'Quantize OFF tight pinch must NOT falsely trigger fist');
+  assert.ok(ride.level > 0.95, `Quantize OFF tight pinch must NOT silence audio level, got ${ride.level}`);
+
+  // True stationary fist (open=0, pinchWorld=0.5): MUST latch Sink and immediately attenuate level -> 0
+  for (let i = 0; i < 22; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 0, gap: 0.4, palm: 1, pinchWorld: 0.5 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.shut, true, 'Quantize OFF true fist must latch Sink');
+  assert.ok(ride.level < 0.15, `Quantize OFF Sink must attenuate level immediately (<0.15), got ${ride.level}`);
+
+  // Open hand again -> level recovers cleanly
+  for (let i = 0; i < 20; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 1, gap: 0.88, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.shut, false);
+  assert.ok(ride.level > 0.90, `opening hand in Quantize OFF must restore level (>0.90), got ${ride.level}`);
+
+  // 2. Flip blanking: rapid palm turn must blank gap changes mid-flip
+  const beforeFlipAim = ride.aim.force;
+  for (let i = 0; i < 5; i++) {
+    tMs += dt * 1000;
+    // Flip palm from +1 to -1 while gap glitches to 0.10
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 1, gap: 0.10, palm: -1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.ok(Math.abs(ride.aim.force - beforeFlipAim) < 0.12,
+    `Quantize OFF flip blanking should block gap glitch mid-turn (before=${beforeFlipAim.toFixed(3)}, after=${ride.aim.force.toFixed(3)})`);
+
+  // 3. Hand-leave persistence: set high Intensity & positive Tone, then remove hand completely
+  for (let i = 0; i < 25; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.5, y: 0.5, side: 'Right', open: 1, gap: 0.90, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  const heldForce = ride.force;
+  const heldColour = ride.colour;
+  assert.ok(heldForce > 0.78 && heldColour > 0.75);
+
+  // Remove hand for 1.0 s (well past 320 ms hold) -> must stay near held values, not snap back to 0.5 / 0
+  for (let i = 0; i < 50; i++) {
+    tMs += dt * 1000;
+    hands.test([], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob, { quant: false });
+  }
+  assert.equal(ride.on, false);
+  assert.ok(Math.abs(ride.force - heldForce) < 0.08, `Quantize OFF hand-leave must hold Intensity (~${heldForce.toFixed(2)}), got ${ride.force.toFixed(2)}`);
+  assert.ok(Math.abs(ride.colour - heldColour) < 0.08, `Quantize OFF hand-leave must hold Tone (~${heldColour.toFixed(2)}), got ${ride.colour.toFixed(2)}`);
+  assert.ok(knob.force > 0.75 && knob.colour > 0.70, `knob must persist hand values in Quantize OFF, got force=${knob.force}, colour=${knob.colour}`);
+
+  // 4. dt-independent smoothing across 60 Hz and 120 Hz in Quantize OFF
+  function runStepRate(hz) {
+    const r = Ride.make();
+    const k = { force: 0.2, colour: 0 };
+    const b = { apart: 0, tilt: 0 };
+    const hdt = 1 / hz;
+    const hL = { x: 0.2, y: 0.5, size: 0.14, gap: 0.2, facing: 0, open: 1, shut: false, wide: true, age: 1.0 };
+    const hR = { x: 0.8, y: 0.5, size: 0.14, gap: 0.2, facing: 0, open: 1, shut: false, wide: true, age: 1.0 };
+    for (let i = 0; i < Math.round(0.4 * hz); i++) r.step(hdt, [hL, hR], b, k, { quant: false });
+    const startF = r.force;
+    const startA = r.apart;
+    hR.gap = 0.95;
+    b.apart = 1.0;
+    for (let i = 0; i < Math.round(0.10 * hz); i++) r.step(hdt, [hL, hR], b, k, { quant: false });
+    return { df: r.force - startF, da: r.apart - startA };
+  }
+  const r60 = runStepRate(60);
+  const r120 = runStepRate(120);
+  assert.ok(Math.abs(r60.df - r120.df) < 0.05, `Quantize OFF force smoothing must be dt-independent (60=${r60.df.toFixed(3)}, 120=${r120.df.toFixed(3)})`);
+  assert.ok(Math.abs(r60.da - r120.da) < 0.05, `Quantize OFF apart smoothing must be dt-independent (60=${r60.da.toFixed(3)}, 120=${r120.da.toFixed(3)})`);
+});
+
+test('Conditioner: manual panel sliders smooth dt-independently and ASCII block scaling ramps continuously without 55% pop', () => {
+  const ride = Ride.make();
+  const knob = { force: 0.5, colour: 0, echo: 0.5, blur: 0.18, grain: 0.5, ascii: 0.30, glitch: 0.5 };
+  const both = { apart: 0, tilt: 0 };
+
+  // First step initializes smoothed panel values directly to current slider positions
+  ride.step(1 / 60, [], both, knob);
+  assert.ok(ride.panel, 'Conditioner must expose smoothed panel slider state');
+  assert.ok(Math.abs(ride.panel.blur - 0.18) < 1e-6);
+  assert.ok(Math.abs(ride.panel.ascii - 0.30) < 1e-6);
+  assert.equal(ride.panel.big, 0);
+
+  // Instantaneous drag on all 5 panel sliders must smooth instead of snapping in 1 frame
+  knob.echo = 0.90;
+  knob.blur = 0.88;
+  knob.grain = 0.10;
+  knob.ascii = 0.90;
+  knob.glitch = 0.05;
+  ride.step(1 / 60, [], both, knob);
+  for (const [k, start, end] of [['echo', 0.5, 0.9], ['blur', 0.18, 0.88], ['grain', 0.5, 0.1], ['ascii', 0.3, 0.9], ['glitch', 0.5, 0.05]]) {
+    const frac = (ride.panel[k] - start) / (end - start);
+    assert.ok(frac > 0.10 && frac < 0.50, `expected smooth 1-frame step for ${k}, got progress=${frac.toFixed(3)}`);
+  }
+
+  // After ~0.35 s, all 5 sliders settle cleanly near target
+  for (let i = 0; i < 21; i++) ride.step(1 / 60, [], both, knob);
+  assert.ok(Math.abs(ride.panel.echo - 0.90) < 0.02);
+  assert.ok(Math.abs(ride.panel.blur - 0.88) < 0.02);
+  assert.ok(Math.abs(ride.panel.grain - 0.10) < 0.02);
+  assert.ok(Math.abs(ride.panel.ascii - 0.90) < 0.02);
+  assert.ok(Math.abs(ride.panel.glitch - 0.05) < 0.02);
+
+  // dt-independence across 60 Hz vs 120 Hz
+  function panelProgress(hz) {
+    const r = Ride.make();
+    const k = { force: 0.5, colour: 0, echo: 0.2, blur: 0.2, grain: 0.2, ascii: 0.2, glitch: 0.2 };
+    r.step(1 / hz, [], both, k);
+    k.blur = 0.9;
+    for (let i = 0; i < Math.round(0.08 * hz); i++) r.step(1 / hz, [], both, k);
+    return (r.panel.blur - 0.2) / 0.7;
+  }
+  const p60 = panelProgress(60);
+  const p120 = panelProgress(120);
+  assert.ok(Math.abs(p60 - p120) < 0.03, `panel slider smoothing must be dt-independent (60=${p60.toFixed(3)}, 120=${p120.toFixed(3)})`);
+
+  // Continuous ASCII block scaling across 55% (zero binary pop)
+  const rAscii = Ride.make();
+  const kAscii = { force: 0.5, colour: 0, echo: 0.5, blur: 0.18, grain: 0.5, ascii: 0.30, glitch: 0.5 };
+  rAscii.step(1 / 60, [], both, kAscii);
+  let prevBig = rAscii.panel.big;
+  let maxJump = 0;
+  let bigAt55 = 0;
+  for (let v = 30; v <= 90; v += 2) {
+    kAscii.ascii = v / 100;
+    for (let i = 0; i < 35; i++) rAscii.step(1 / 60, [], both, kAscii);
+    const b = rAscii.panel.big;
+    assert.ok(b >= prevBig - 1e-6, `ASCII big scale must be monotonic (ascii=${v}%: ${prevBig} -> ${b})`);
+    const jump = b - prevBig;
+    if (jump > maxJump) maxJump = jump;
+    if (v === 56) bigAt55 = b;
+    prevBig = b;
+  }
+  assert.ok(maxJump < 0.15, `expected continuous ASCII block scaling with no 55% binary pop (maxJump < 0.15), got ${maxJump.toFixed(4)}`);
+  assert.ok(bigAt55 > 0.15 && bigAt55 < 0.65, `expected intermediate partial ASCII scaling around 55%, got ${bigAt55.toFixed(3)}`);
+  assert.ok(prevBig > 0.98, `expected full ASCII block scaling at 90%, got ${prevBig.toFixed(3)}`);
+});
+
+test('Conditioner: manual Intensity and Tone slider edits immediately override post-hand auto-centering', () => {
+  const dt = 0.05;
+  const both = { apart: 0, tilt: 0 };
+
+  // Scenario A: hand sets high values, leaves > 15 s (auto-centering engages), then user edits sliders
+  const ride = Ride.make();
+  const knob = { force: 0.5, colour: 0, echo: 0.5, blur: 0.18, grain: 0.5, ascii: 0.30, glitch: 0.5 };
+  const hand = { x: 0.5, y: 0.5, size: 0.14, gap: 0.92, facing: 0.95, open: 1, shut: false, wide: true, age: 0.5 };
+
+  for (let i = 0; i < 20; i++) ride.step(dt, [hand], both, knob);
+  assert.equal(ride.on, true);
+  assert.ok(knob.force > 0.85 && knob.colour > 0.80);
+  const leftForce = knob.force;
+  const leftColour = knob.colour;
+
+  // Hand leaves for 18 s -> past 15 s threshold, auto-centering begins pulling toward 0.55 and 0
+  for (let i = 0; i < Math.round(18 / dt); i++) ride.step(dt, [], both, knob);
+  assert.equal(ride.on, false);
+  assert.ok(ride.away > 15);
+  assert.equal(ride.centering.force, true, 'untouched Intensity should be auto-centering after 15 s away');
+  assert.equal(ride.centering.colour, true, 'untouched Tone should be auto-centering after 15 s away');
+  assert.ok(knob.force < leftForce - 0.05, `expected Intensity to drift toward 0.55 before manual edit, got ${knob.force}`);
+  assert.ok(knob.colour < leftColour - 0.05, `expected Tone to drift toward 0 before manual edit, got ${knob.colour}`);
+
+  // User manually drags Intensity slider to 0.20 (via ride.manual)
+  knob.force = 0.20;
+  ride.manual('force');
+  assert.equal(ride.centering.force, false, 'manual Intensity edit must immediately clear force auto-centering');
+
+  // Advance 10 s (away = 28 s, still inside 15..40 s auto-centering window)
+  for (let i = 0; i < Math.round(10 / dt); i++) ride.step(dt, [], both, knob);
+  assert.equal(knob.force, 0.20, `manual Intensity slider must NOT be pulled back toward 0.55, got ${knob.force}`);
+  assert.ok(Math.abs(ride.force - 0.20) < 0.01, `conditioned Intensity must follow manual edit to 0.20, got ${ride.force}`);
+
+  // User manually edits Tone slider directly to -0.75 (even without explicit ride.manual call)
+  knob.colour = -0.75;
+  for (let i = 0; i < Math.round(6 / dt); i++) ride.step(dt, [], both, knob);
+  assert.equal(ride.centering.colour, false, 'direct manual Tone edit must cancel Tone auto-centering');
+  assert.equal(knob.colour, -0.75, `manual Tone slider must NOT be pulled back toward 0, got ${knob.colour}`);
+  assert.ok(Math.abs(ride.colour - (-0.75)) < 0.01, `conditioned Tone must follow manual edit to -0.75, got ${ride.colour}`);
+
+  // Scenario B: user edits slider at away = 5 s (before 15 s), then away crosses 15 s -> still never pulled back
+  const rideB = Ride.make();
+  const knobB = { force: 0.5, colour: 0 };
+  const handB = { x: 0.5, y: 0.5, size: 0.14, gap: 0.90, facing: 0.90, open: 1, shut: false, wide: true, age: 0.5 };
+  for (let i = 0; i < 20; i++) rideB.step(dt, [handB], both, knobB);
+  for (let i = 0; i < Math.round(5 / dt); i++) rideB.step(dt, [], both, knobB);
+  knobB.force = 0.15;
+  rideB.manual('force');
+  for (let i = 0; i < Math.round(20 / dt); i++) rideB.step(dt, [], both, knobB);
+  assert.equal(knobB.force, 0.15, `pre-15s manual Intensity edit must stay at 0.15 past 15 s, got ${knobB.force}`);
+  assert.ok(Math.abs(rideB.force - 0.15) < 0.01);
+});
+
+test('Hand Tracking -> Conditioner: extracts smoothed single-hand DOFs (pan/x, y, prox/size, flick) and relaxes cleanly on exit', () => {
+  const hands = Hands.make();
+  const ride = Ride.make();
+  const knob = { force: 0.5, colour: 0 };
+  let tMs = 1000;
+  const dt = 0.02;
+
+  // 1. Hand upper-left and far (x=0.15, y=0.20, size=0.09)
+  for (let i = 0; i < 30; i++) {
+    tMs += dt * 1000;
+    hands.test([makeHandFrame({ x: 0.15, y: 0.20, size: 0.09, side: 'Right', open: 1, gap: 0.6, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob);
+  }
+  assert.ok(ride.pan < -0.5, `expected negative stereo pan on left side, got ${ride.pan}`);
+  assert.ok(ride.x < 0.25, `expected smoothed x < 0.25 on left side, got ${ride.x}`);
+  assert.ok(ride.y < 0.30, `expected smoothed y < 0.30 near top, got ${ride.y}`);
+  assert.ok(ride.prox < 0.20, `expected low proximity when far, got ${ride.prox}`);
+  assert.ok(ride.size > 0.07 && ride.size < 0.12, `expected smoothed palm size ~0.09, got ${ride.size}`);
+  const flicksBefore = ride.flicks;
+
+  // 2. Hand lower-right and close (x=0.85, y=0.80, size=0.24), moved gently so no flick fires
+  for (let i = 1; i <= 45; i++) {
+    tMs += dt * 1000;
+    const u = Math.min(1, i / 30);
+    hands.test([makeHandFrame({ x: 0.15 + 0.70 * u, y: 0.20 + 0.60 * u, size: 0.09 + 0.15 * u, side: 'Right', open: 1, gap: 0.6, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob);
+  }
+  assert.ok(ride.pan > 0.5, `expected positive stereo pan on right side, got ${ride.pan}`);
+  assert.ok(ride.x > 0.75, `expected smoothed x > 0.75 on right side, got ${ride.x}`);
+  assert.ok(ride.y > 0.70, `expected smoothed y > 0.70 near bottom, got ${ride.y}`);
+  assert.ok(ride.prox > 0.75, `expected high proximity when close, got ${ride.prox}`);
+  assert.ok(ride.size > 0.20, `expected smoothed palm size ~0.24, got ${ride.size}`);
+  assert.equal(ride.flicks, flicksBefore, 'gentle movement should not trigger flick');
+
+  // 3. Crisp rapid flick: fast sweep across 4 frames (~3.5 units/sec)
+  let peakFlick = 0;
+  for (let i = 1; i <= 4; i++) {
+    tMs += dt * 1000;
+    const fx = 0.85 - 0.08 * i;
+    hands.test([makeHandFrame({ x: fx, y: 0.80 - 0.03 * i, size: 0.16, side: 'Right', open: 1, gap: 0.6, palm: 1 })], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob);
+    if (ride.flick > peakFlick) peakFlick = ride.flick;
+  }
+  assert.equal(ride.flicks, flicksBefore + 1, `expected single cooldown-gated flick trigger, got ${ride.flicks - flicksBefore}`);
+  assert.ok(peakFlick > 0.25 && peakFlick <= 1, `expected flick intensity in (0.25, 1], got ${peakFlick}`);
+
+  // 4. Hand exits frame -> DOFs relax smoothly toward neutral and flick decays to 0
+  for (let i = 0; i < 120; i++) {
+    tMs += dt * 1000;
+    hands.test([], tMs);
+    hands.step(dt);
+    ride.step(dt, hands.list, hands, knob);
+  }
+  assert.equal(ride.on, false);
+  assert.ok(Math.abs(ride.pan) < 0.08, `expected pan to relax near 0 after exit, got ${ride.pan}`);
+  assert.ok(Math.abs(ride.x - 0.5) < 0.05, `expected x to relax near 0.5 after exit, got ${ride.x}`);
+  assert.ok(Math.abs(ride.y - 0.5) < 0.05, `expected y to relax near 0.5 after exit, got ${ride.y}`);
+  assert.ok(ride.flick < 0.01, `expected flick intensity to decay to ~0, got ${ride.flick}`);
+});

@@ -28,6 +28,17 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 #say{max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0;transition:opacity .25s;text-align:right}
 #say.on{opacity:1}
 
+#hand-monitor{position:absolute;right:20px;top:44px;z-index:4;width:184px;padding:6px;border:1px solid var(--hair);background:var(--panel-bg);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);display:grid;gap:5px;pointer-events:none;opacity:0;transform:translateY(-6px);transition:opacity .2s,transform .2s}
+#hand-monitor.on{opacity:1;transform:none}
+.hm-head{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:10px;letter-spacing:.06em;color:var(--mid);text-transform:uppercase}
+#hand-canvas{width:170px;height:128px;display:block;border:1px solid var(--hair);background:var(--paper);image-rendering:pixelated}
+.hm-badges{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+.hm-badge{padding:2px 4px;border:1px solid var(--hair);font-size:10px;line-height:14px;color:var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hm-badge.active{color:var(--ink);border-color:var(--ink)}
+.hm-badge.alert{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+#hm-gesture{font-size:10px;line-height:14px;letter-spacing:.04em;color:var(--mid);text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#hm-gesture.active{color:var(--ink)}
+
 #hud-show{position:absolute;right:20px;bottom:16px;z-index:4;padding:4px 8px;border:1px solid var(--hair);background:var(--panel-bg);color:var(--mid);opacity:0;pointer-events:none;transition:opacity .2s}
 #hud-show.on{opacity:1;pointer-events:auto}
 #hud-show:hover{color:var(--ink);border-color:var(--ink)}
@@ -108,6 +119,18 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
     <div id="brand">VJ-005 / GESTURE DJ</div>
     <div id="say" role="status" aria-live="polite"></div>
   </header>
+  <aside id="hand-monitor" aria-label="Monochrome corner hand-tracking monitor" aria-hidden="true">
+    <div class="hm-head">
+      <span>HAND TRACK</span>
+      <span id="hm-status">OFF</span>
+    </div>
+    <canvas id="hand-canvas" width="170" height="128" aria-label="Mirrored monochrome webcam hand monitor"></canvas>
+    <div class="hm-badges">
+      <span class="hm-badge" id="hm-left">L · --</span>
+      <span class="hm-badge" id="hm-right">R · --</span>
+    </div>
+    <div id="hm-gesture">SHOW HANDS</div>
+  </aside>
   <button type="button" id="hud-show" title="H. Reveal deck controls">HUD [H]</button>
 
   <section id="hud" aria-label="Dual-Deck Controls">
@@ -232,6 +255,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       </div>
 
       <div class="set" role="group" aria-label="Stage">
+        <button type="button" id="cam-btn" aria-pressed="false" title="C. Toggle webcam bare-hand tracking">Camera [C]</button>
         <button type="button" id="tone-btn" title="I. Toggle Positive dark-field and Negative print">Positive</button>
         <button type="button" id="mute-btn" aria-pressed="false" title="M. Mute master audio">Mute</button>
         <button type="button" id="hud-btn" title="H. Hide bottom controls">Hide HUD</button>
@@ -244,6 +268,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 <script src="gel.js"></script>
 <script src="screen.js"></script>
 <script src="hands.js"></script>
+<script src="conditioner.js"></script>
 <script src="demo.js"></script>
 <script src="beatgrid.js"></script>
 <script src="fx.js"></script>

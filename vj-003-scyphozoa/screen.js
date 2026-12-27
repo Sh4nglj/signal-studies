@@ -112,8 +112,8 @@
     float n=h21(id+3.7);
     // where the characters are allowed to show: patches of Perlin noise that jump, not slide
     float zone=smoothstep(.02,.16,perlin(vec3(id*vec2(.045,.068),floor(uT*1.5)*.37)));
-    float big=step(.5,uBig)*step(.18,perlin(vec3(floor(id/6.)*.31,floor(uT*3.)*.71)));
-    if(big>.5){cw*=3.;ch*=3.;id=floor(P/vec2(cw,ch));c0=(id+.5)*vec2(cw,ch);n=h21(id+3.7);}
+    float big=uBig*smoothstep(.12,.24,perlin(vec3(floor(id/6.)*.31,floor(uT*3.)*.71)));
+    if(big>.005){float sc=1.+2.*big;cw*=sc;ch*=sc;id=floor(P/vec2(cw,ch));c0=(id+.5)*vec2(cw,ch);n=h21(id+3.7);}
     float x=raw(v),l=clamp((raw(c0/uRes)+raw((c0+vec2(cw*.4,0.))/uRes)+raw((c0-vec2(cw*.4,0.))/uRes))/3.,0.,1.);
     if(x>.818){float e=x-.818;x=.818+.223*e/(.223+e);}
     float gi=min(15.,floor(l*12.51+n*3.25));vec2 f=fract(P/vec2(cw,ch));f.y=1.-f.y;

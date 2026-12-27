@@ -24,7 +24,7 @@ function boot() {
   const SHOW = [[0, 0, 22], [1, 0, 15], [4, 3, 15], [0, 1, 22], [2, 1, 15], [5, 2, 24], [0, 4, 20], [3, 5, 15], [6, 0, 18], [0, 3, 18], [1, 4, 15], [4, 1, 15], [0, 5, 20], [6, 2, 15]];
 
   const now = { look: 0, body: 0, neg: 1 }, knob = { force: .5, colour: 0, echo: .5, blur: .18, grain: .5, ascii: .30, glitch: .5 }, play = { force: .5, colour: 0, level: 1, apart: 0, tilt: 0, on: 0 };
-  const v = { surf: 0, rays: 0, rings: 0, dots: 0, web: 0, limbs: 0, veil: 0, water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1, sq: .7, lag: .5, tail: .6, trail: .3, glow: .3, gloss: .2, flow: .4, lay: 1, twist: 0, dark: 0, calm: 0 };
+  const v = { surf: 0, rays: 0, rings: 0, dots: 0, web: 0, limbs: 0, veil: 0, water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1, sq: .7, lag: .5, tail: .6, trail: .3, glow: .3, gloss: .2, flow: .4, lay: 1, twist: 0, dark: 0, calm: 0, warp: 1 };
   const env = { kick: 0, tick: 0, hum: 0, chord: 0, hat: 0, burst: 0 }, lamps = new Float32Array(64), panel = new Float32Array(64).fill(.85); let quant = true, pressed = false, shut = false, sea = { z: 0, hov: 0, wait: 0 }, deep = 0, hover = 0, slowly = 0, T = 0, run = true, live = false, auto = true, slot = 0, slotT = 0, pulses = [], drops = [], ring = [0, 0, 0, 0], held = false, black = false, growT = 0, breath = 1.2, lastSqueeze = -9, half = 0, boltAt = -9, boltA = 0, boltSeen = -1, tilt = [0, 0], tiltTo = [0, 0], shown = null;
 
   /* ---- one contraction. It starts at one point, runs both ways round the rim, and the body answers again only once it is round ---- */
@@ -74,7 +74,8 @@ function boot() {
   function control() {
     if (!S) return; const off = ext.from ? 0 : 1; for (const n in lanes) S.lanes[n] = lanes[n] * off; S.free = !!ext.from; S.quant = quant;
     if (quant) { if (document.hidden) pressed = shut = false; const alone = ride.away > 15 && !shut; if (alone && !S.auto) S.bar = 32 + (S.bar + 1) % 4; S.auto = form && alone; S.sink = shut ? 1 : 0; } else S.auto = form && !play.on;
-    S.set({ force: play.force, colour: play.colour, level: play.level * (run ? 1 : 0), turn: play.tilt, apart: play.apart, echo: knob.echo, filter: clamp(.62 - knob.blur * .66, 0, 1), hiss: knob.grain * off, crush: clamp(knob.ascii * 1.5 - .80, 0, 1), cut: black || !run ? 1 : 0 });
+    const kp = ride.panel;
+    S.set({ force: play.force, colour: play.colour, level: play.level * (run ? 1 : 0), turn: play.tilt, apart: play.apart, echo: kp.echo, filter: clamp(.62 - kp.blur * .66, 0, 1), hiss: kp.grain * off, crush: clamp(kp.ascii * 1.5 - .80, 0, 1), cut: black || !run ? 1 : 0 });
   }
   function events() {
     if (!S) return; const t = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0), q = S.events; q.sort((a, b) => a.t - b.t); let i = 0;
@@ -118,16 +119,11 @@ function boot() {
   function values(dt) {
     if (S && quant) sea = S.where(ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0)); else sea = { z: 0, hov: 0, wait: 0 };
     deep += (sea.z - deep) * (1 - Math.exp(-dt / (sea.z < deep ? .15 : .30))); hover += (sea.hov - hover) * (1 - Math.exp(-dt / .4)); if (deep < .001) deep = 0;
-    hands.step(dt); reading = hands.state === 'on' ? hands.play() : null; const k = 1 - Math.exp(-dt / (reading ? .05 : .20)), h = reading; play.on = h ? 1 : 0;
-    if (quant) {
-      ride.step(dt, hands.state === 'on' ? hands.list : [], hands, knob); shut = run && (ride.shut || pressed);
-      swapped();
-      // nobody has played for a while: the piece slowly finds its own middle again
-      if (ride.used && ride.away > 15) { const g = 1 - Math.exp(-dt / 5); knob.force += (.55 - knob.force) * g; knob.colour -= knob.colour * g; if (ride.away > 40) ride.used = false; }
-      play.force = ride.force; play.colour = ride.colour; play.level = 1; play.apart = ride.apart; play.tilt = ride.tilt; return;
-    }
-    ride.step(dt, hands.state === 'on' ? hands.list : [], hands, { force: knob.force, colour: knob.colour }); swapped();   // here it only watches for the two fists
-    play.force = mix(play.force, h ? h.force : knob.force, k); play.colour = mix(play.colour, h ? h.colour : knob.colour, k); play.level = mix(play.level, h ? (h.fist ? 0 : Math.pow(h.level, 1.2)) : 1, 1 - Math.exp(-dt / .06)); play.apart = mix(play.apart, h && h.two ? h.apart : 0, k * .5); play.tilt = mix(play.tilt, h && h.two ? h.tilt : 0, k * .5);
+    hands.step(dt); reading = hands.state === 'on' ? hands.play() : null;
+    ride.step(dt, hands.state === 'on' ? hands.list : [], hands, knob, { quant });
+    play.on = ride.on ? 1 : 0; shut = quant && run && (ride.shut || pressed);
+    swapped();
+    play.force = ride.force; play.colour = ride.colour; play.level = quant ? 1 : ride.level; play.apart = ride.apart; play.tilt = ride.tilt;
   }
 
   /* ---- the tutorial. It only watches: everything your hand does here, it does to the piece ---- */
@@ -147,10 +143,11 @@ function boot() {
     for (const n in tg) v[n] = mix(v[n], tg[n], half > 0 ? 1 : k); half = Math.max(0, half - 1); if (L.lay !== undefined) v.lay = v.dots < .05 ? L.lay : clamp(v.lay + Math.sign(L.lay - v.lay) * dt / .9, Math.min(v.lay, L.lay), Math.max(v.lay, L.lay)); v.dark = mix(v.dark, black ? 1 : 0, 1 - Math.exp(-dt / .03)); for (let i = 0; i < 2; i++) tilt[i] = mix(tilt[i], tiltTo[i], 1 - Math.exp(-dt / .22));
     pulses = pulses.filter(p => T - p.t < 9); const P = new Float32Array(E.body.NP * 4); pulses.forEach((p, i) => { P[i * 4] = T - p.t; P[i * 4 + 1] = p.a; P[i * 4 + 2] = p.k; P[i * 4 + 3] = p.T; });
     growT = L.trace ? growT + dt : 0; const grown = clamp(growT / 6, 0, 1.2), ba = T - boltAt; let bolt = 0, head = 2; if (ba < .4 && !metal && !L.trace) { const n = ba / .045 | 0; if (n !== boltSeen) { boltSeen = n; E.body.strike(boltA, 2 + (F * 4 | 0), .020 + .02 * heavy); } head = ba / .075; bolt = (ba < .10 ? 1.7 : 1.7 * Math.exp(-(ba - .10) / .07) * (.45 + .55 * Math.random())) * (.3 + .7 * F); }
-    const s16 = S ? S.sixteenth : .117, e = clamp((knob.echo * (.75 + .5 * F) + play.apart * .4) * (1 + .55 * deep), 0, 1.2) * mix(.45, 1, lv), warp = quant && S ? S.tap / 3 : 1 + .5 * play.apart, stepN = S ? S.step : Math.floor(T * 8), flick = .74 + .26 * clamp(env.hum * 1.4, 0, 1);
+    const kp = ride.panel, s16 = S ? S.sixteenth : .117, e = clamp((kp.echo * (.75 + .5 * F) + play.apart * .4) * (1 + .55 * deep), 0, 1.2) * mix(.45, 1, lv), warpGoal = quant && S ? S.tap / 3 : 1 + .5 * play.apart;
+    v.warp = mix(v.warp, warpGoal, 1 - Math.exp(-dt / .14)); const warp = v.warp, stepN = S ? S.step : Math.floor(T * 8), flick = .74 + .26 * clamp(env.hum * 1.4, 0, 1);
     shown = {
-      dt, t: T, neg: now.neg, dark: v.dark, step: stepN, hard: env.burst, blur: Math.pow(knob.blur, 1.7) * 46 + heavy * 1.6 * lv + 24 * Math.pow(D, 1.6) + 3 * H, grain: (.30 + 1.0 * knob.grain) * (1 + .55 * heavy * F * lv), ascii: (.10 + .85 * knob.ascii) * (1 - .55 * D), big: knob.ascii > .55 ? 1 : 0, dots: clamp(knob.ascii * 4 - 3.1, 0, 1), rough: clamp(heavy * (.18 + .42 * F) * lv * (1 - deep) + clamp(knob.grain * 1.6 - 1.05, 0, 1) * .5, 0, .8),
-      tear: calm ? 0 : Math.min(1.62, knob.glitch * 1.5 * lv * (1 - .92 * deep) * (.35 + 1.1 * F) * (.012 + env.kick * .20 + env.tick * .12 + env.hat * .10 * crisp) + env.burst * 1.07 * (.3 + knob.glitch) + (held ? .8 : 0)), layers: [[s16 * 3 * warp, 1.10 + .10 * play.apart, .40 * e], [s16 * 6 * warp, 1.32 + .25 * play.apart, .32 * e], [Math.min(1.9, s16 * 12 * warp), 1.85 + .5 * play.apart, .24 * e]], turn: turn ? ringOut() : null, body: null, metal: null
+      dt, t: T, neg: now.neg, dark: v.dark, step: stepN, hard: env.burst, blur: Math.pow(kp.blur, 1.7) * 46 + heavy * 1.6 * lv + 24 * Math.pow(D, 1.6) + 3 * H, grain: (.30 + 1.0 * kp.grain) * (1 + .55 * heavy * F * lv), ascii: (.10 + .85 * kp.ascii) * (1 - .55 * D), big: kp.big, dots: clamp(kp.ascii * 4 - 3.1, 0, 1), rough: clamp(heavy * (.18 + .42 * F) * lv * (1 - deep) + clamp(kp.grain * 1.6 - 1.05, 0, 1) * .5, 0, .8),
+      tear: calm ? 0 : Math.min(1.62, kp.glitch * 1.5 * lv * (1 - .92 * deep) * (.35 + 1.1 * F) * (.012 + env.kick * .20 + env.tick * .12 + env.hat * .10 * crisp) + env.burst * 1.07 * (.3 + kp.glitch) + (held ? .8 : 0)), layers: [[s16 * 3 * warp, 1.10 + .10 * play.apart, .40 * e], [s16 * 6 * warp, 1.32 + .25 * play.apart, .32 * e], [Math.min(1.9, s16 * 12 * warp), 1.85 + .5 * play.apart, .24 * e]], turn: turn ? ringOut() : null, body: null, metal: null
     };
     if (metal) {
       gel.step(dt); const q = B.lamp; for (let i = 0; i < 64; i++) { lamps[i] = Math.max((B.alarm ? .10 : .92) * flick, d(lamps[i], .16)); panel[i] = mix(panel[i], .82, 1 - Math.exp(-dt / .5)); }
@@ -166,7 +163,7 @@ function boot() {
   const mon = $('#mon'), out = $('#read');
   const cells = $$('#beat i'), sinkEl = $('#sink'); let bars = '';
   function words() {
-    const tone = play.colour > .33 ? '  crisp' : play.colour < -.33 ? '  heavy' : '', r = reading; if (ride.armed) return 'Open both'; if (named && T - named < 2.4) return LOOK[goal.look].name[0].toUpperCase() + LOOK[goal.look].name.slice(1) + ', ' + $$('[data-body]')[goal.body].textContent; if (!quant) return !r ? 'No hand' : r.fist ? 'Quiet' : Math.round(play.force * 100) + tone + (r.two ? '  echo ' + Math.round(play.apart * 100) : '');
+    const tone = play.colour > .33 ? '  crisp' : play.colour < -.33 ? '  heavy' : ''; if (ride.armed) return 'Open both'; if (named && T - named < 2.4) return LOOK[goal.look].name[0].toUpperCase() + LOOK[goal.look].name.slice(1) + ', ' + $$('[data-body]')[goal.body].textContent; if (!quant) return !ride.on ? (ride.away < 15 ? 'Away' : 'No hand') : ride.shut ? 'Quiet' : Math.round(play.force * 100) + tone + (ride.two ? '  echo ' + Math.round(play.apart * 100) : '');
     if (sea.wait) return 'Up'; if (shut) return 'Under';
     return !ride.on ? (ride.away < 15 ? 'Away' : 'No hand') : Math.round(play.force * 100) + tone + (ride.two ? '  echo ' + Math.round(play.apart * 100) : '');
   }
@@ -176,7 +173,7 @@ function boot() {
     cells.forEach((c, i) => c.style.setProperty('--f', (under ? clamp(f - i, 0, 1) : Math.floor(f) === i ? 1 : 0) * 100 + '%')); sinkEl.style.setProperty('--f', (under ? deep : 0) * 100 + '%');
   }
   function monitor(t) {
-    marks(); const r = quant ? ride.on : reading; if (r || quant && ride.used && ride.away > 15) { const f = $('#k-force'), c = $('#k-colour'); f.value = (quant ? knob.force : play.force) * 100; c.value = (quant ? knob.colour : play.colour) * 100; }
+    marks(); const f = $('#k-force'), c = $('#k-colour'); if (ride.on || ride.centering.force) f.value = knob.force * 100; if (ride.on || ride.centering.colour) c.value = knob.colour * 100;
     if (hands.state !== 'on' || mon.hidden) return; hands.monitor(mon, t, now.neg); const w = words(); if (w !== out.textContent) out.textContent = w;
   }
   function loop(t) { requestAnimationFrame(loop); if (document.hidden) { last = 0; return; } const raw = last ? (t - last) / 1000 : .016; last = t; lag += (Math.max(.004, raw) - lag) * (raw > lag ? .5 : .02); hands.pump(t); monitor(t); if (!run && !once) return; once = false; frame(clamp(raw, .004, .04)); if (raw > .040) slow++; else slow = Math.max(0, slow - 1); if (slow > 45) { slow = 0; if (scale > .5) { scale *= .82; fit(); } else E.body.lite = true; } }
@@ -201,7 +198,7 @@ function boot() {
   sinkEl.addEventListener('pointerdown', e => { sinkEl.setPointerCapture(e.pointerId); press(true); }); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) sinkEl.addEventListener(n, () => press(false)); sinkEl.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) press(true); }); sinkEl.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') press(false); }); sinkEl.addEventListener('contextmenu', e => e.preventDefault()); $('#quant').addEventListener('click', wire);
   const watch = () => { mon.hidden = !mon.hidden; out.hidden = $('#beat').hidden = mon.hidden; mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
   $('#auto').addEventListener('click', () => { auto = !auto; slotT = 0; mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
-  $$('input[data-knob]').forEach(r => { const set = () => { knob[r.dataset.knob] = +r.value / 100; }; r.addEventListener('input', set); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(); }); set(); });
+  $$('input[data-knob]').forEach(r => { const k = r.dataset.knob, set = user => { knob[k] = +r.value / 100; if (user) ride.manual(k); }; r.addEventListener('input', () => set(true)); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(true); }); set(false); });
   // mouse: click for a contraction from that side, drag to tilt the body
   let drag = null; canvas.addEventListener('pointermove', e => { wake(); if (drag) { const x = e.clientX - drag.x, y = e.clientY - drag.y; if (Math.hypot(x, y) > 7) drag.far = true; if (drag.far) tiltTo = [clamp(drag.a + y / 260, -1.1, 1.1), clamp(drag.b + x / 260, -1.1, 1.1)]; } }); canvas.addEventListener('pointerdown', e => { if (!live) return; drag = { x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false }; canvas.setPointerCapture(e.pointerId); wake(); });
   const up = e => { if (drag && !drag.far && e.type === 'pointerup') { const b = canvas.getBoundingClientRect(); if (squeeze(1, Math.atan2(-(e.clientY - b.top - b.height / 2), e.clientX - b.left - b.width / 2))) { env.burst = Math.max(env.burst, .5); if (S && !muted) S.zap(.4, 0); } } drag = null; }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('dblclick', () => { tiltTo = [0, 0]; });

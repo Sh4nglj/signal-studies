@@ -3,6 +3,59 @@
    and goes through the same steps: echo layers, focus, characters, grain, torn scan lines. */
 (function () {
   const TAU = Math.PI * 2, HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DArray;\nconst float PI=3.14159265359,TAU=6.28318530718;\n';
+  // restrained dark-field scientific tints for Positive mode (Negative stays pure silver-gelatin monochrome)
+  const TINT = [
+    [.86, 1.04, 1.14], // 0 Aurelia: cool glacial cyan-silver
+    [1.14, .95, .84],  // 1 Corona: warm abyssal amber-sepia
+    [.93, 1.02, 1.08], // 2 Specimen: clinical silver-slate microscopy
+    [.80, 1.03, 1.18], // 3 Alarm: bioluminescent deep cobalt-cyan
+    [1.15, .92, .88],  // 4 Chrysaora: restrained copper-rose
+    [.87, 1.10, .98],  // 5 Phyllorhiza: marine celadon-jade
+  ];
+  function tintAt(out, a, b, m) {
+    const A = TINT[a] || TINT[0], B = TINT[b] || A, t = Math.max(0, Math.min(1, m || 0));
+    out[0] = A[0] + (B[0] - A[0]) * t;
+    out[1] = A[1] + (B[1] - A[1]) * t;
+    out[2] = A[2] + (B[2] - A[2]) * t;
+    return out;
+  }
+  const SPEC_BANDS = [[30, 140], [140, 600], [600, 2800], [2800, 10000]];
+  const SPEC_KEYS = ['sub', 'low', 'mid', 'air'];
+  function spectrum() {
+    const S = { sub: 0, low: 0, mid: 0, air: 0 };
+    let buf = null;
+    S.reset = () => { S.sub = S.low = S.mid = S.air = 0; return S; };
+    S.decay = dt => {
+      const k = Math.exp(-Math.max(0, dt || 0) / .18);
+      for (let i = 0; i < 4; i++) { const key = SPEC_KEYS[i]; S[key] *= k; if (S[key] < 1e-4) S[key] = 0; }
+      return S;
+    };
+    S.step = (bins, sr, fftSize, dt) => {
+      if (!bins || !bins.length || !sr || !fftSize) return S.decay(dt);
+      const len = bins.length, hz = sr / fftSize, d = Math.max(0, dt || 0);
+      for (let b = 0; b < 4; b++) {
+        const f0 = SPEC_BANDS[b][0], f1 = SPEC_BANDS[b][1], key = SPEC_KEYS[b];
+        const i0 = Math.max(1, Math.min(len - 1, Math.floor(f0 / hz)));
+        const i1 = Math.max(i0, Math.min(len - 1, Math.ceil(f1 / hz)));
+        let sum2 = 0;
+        for (let i = i0; i <= i1; i++) { const v = bins[i] / 255; sum2 += v * v; }
+        const raw = Math.sqrt(sum2 / (i1 - i0 + 1));
+        const tau = raw > S[key] ? .045 : .18;
+        S[key] += (raw - S[key]) * (1 - Math.exp(-d / tau));
+        if (S[key] < 1e-4) S[key] = 0;
+      }
+      return S;
+    };
+    S.sample = (analyser, sr, dt) => {
+      if (!analyser || !sr) return S.decay(dt);
+      const n = analyser.frequencyBinCount || (analyser.fftSize >> 1);
+      if (!n) return S.decay(dt);
+      if (!buf || buf.length !== n) buf = new Uint8Array(n);
+      analyser.getByteFrequencyData(buf);
+      return S.step(buf, sr, analyser.fftSize || n * 2, dt);
+    };
+    return S;
+  }
   const QUAD = HEAD + 'out vec2 v;void main(){v=vec2((gl_VertexID<<1)&2,gl_VertexID&2);gl_Position=vec4(v*2.-1.,0,1);}';
   const NOISE = `
   float h11(float p){p=fract(p*.1031);p*=p+33.33;p*=p+p;return fract(p);}
@@ -66,7 +119,7 @@
   }`;
   const LIGHT = HEAD + NOISE + BIC + RELIEF + `
   in vec2 v;out vec4 o;
-  uniform sampler2D uMap,uFilm,uWave,uLamp;uniform vec2 uHalf,uRes;uniform float uNorm,uIso,uT,uDome,uRel,uRip,uTubes,uTubeW,uSoft,uPanel,uAmb,uRot,uHum,uSwell,uRim,uRimW,uTube0;uniform int uKind;
+  uniform sampler2D uMap,uFilm,uWave,uLamp;uniform vec2 uHalf,uRes,uHumSpec;uniform float uNorm,uIso,uT,uDome,uRel,uRip,uTubes,uTubeW,uSoft,uPanel,uAmb,uRot,uHum,uSwell,uRim,uRimW,uTube0;uniform int uKind;
   vec2 restFast(vec2 p){vec4 s=texture(uMap,p);return s.gb/max(s.r,1e-3);}
   /* the room above the liquid, addressed by the slope of the surface */
   float room(vec2 q){
@@ -98,7 +151,7 @@
     }
     // slow swell (Perlin) and the standing wave of the mains hum
     vec2 gs=vec2(0.);if(uSwell>.001){float n0=perlin(vec3(p*1.5,uT*.16)),n1=perlin(vec3((p+vec2(.03,0))*1.5,uT*.16)),n2=perlin(vec3((p+vec2(0,.03))*1.5,uT*.16));gs=vec2(n1-n0,n2-n0)/.03*uSwell;}
-    vec2 gc=vec2(0.);if(uHum>.001){float a=atan(U.y,U.x),k=34.;float J=cos(k*u-1.2)/sqrt(1.+k*u*.35),dJ=-sin(k*u-1.2)*k/sqrt(1.+k*u*.35),n=8.,c=1.+.55*cos(n*a),s=-.55*n*sin(n*a);vec2 R=U/max(u,1e-3),Tn=vec2(-R.y,R.x);gc=(R*dJ*c+Tn*J*s/max(u,.05))*uHum*own*smoothstep(1.,.85,u);}
+    vec2 gc=vec2(0.);if(uHum>.001){float a=atan(U.y,U.x),hm=clamp(uHumSpec.x,0.,1.),k=34.+hm*14.,ph=uHumSpec.y;float J=cos(k*u-1.2-ph)/sqrt(1.+k*u*.35),dJ=-sin(k*u-1.2-ph)*k/sqrt(1.+k*u*.35);float c=1.+.45*(1.-.45*hm)*cos(8.*a)+.32*hm*cos(16.*a),s=-.45*(1.-.45*hm)*8.*sin(8.*a)-.32*hm*16.*sin(16.*a);vec2 R=U/max(u,1e-3),Tn=vec2(-R.y,R.x);gc=(R*dJ*c+Tn*J*s/max(u,.05))*uHum*own*smoothstep(1.,.85,u);}
     vec2 q=-(gD*uDome+gr*amp*.052+gw*uRip+gs+gc);
     float L=room(q)+.10*exp(-pow((D-.16)/.10,2.));
     o=vec4(L*A,A,D*A,1.);
@@ -106,7 +159,7 @@
 
   /* 4 paper. Same recipe as VJ-001: characters sit on a fixed grid, grain is new 24 times a second */
   const PRINT = HEAD + NOISE + `
-  in vec2 v;out vec4 o;uniform sampler2D uL,uType;uniform sampler2DArray uEcho;uniform vec2 uRes;uniform float uNeg,uGrain,uAscii,uBlur,uFrame,uT,uCellW,uDark,uDots,uBig;uniform vec4 uLay[4];
+  in vec2 v;out vec4 o;uniform sampler2D uL,uType;uniform sampler2DArray uEcho;uniform vec2 uRes;uniform float uNeg,uGrain,uAscii,uBlur,uFrame,uT,uCellW,uDark,uDots,uBig;uniform vec3 uTint;uniform vec4 uLay[4];
   // another picture: x radius of the ring (below 0: none), y how much of the old one is left, z how soft it has become, w the ring itself
   uniform sampler2D uOld;uniform vec4 uTurn;uniform vec2 uHalf;uniform float uOldLay;
   vec2 lum(vec2 p){return textureLod(uL,p,0.).rg;}
@@ -149,8 +202,15 @@
     float paper=mix(.035+y*.93,.925-y*.90,uNeg);
     float t=h21(P+vec2(uFrame*17.13,uFrame*5.71))+h21(P.yx+vec2(uFrame*3.7,uFrame*11.9))-1.;
     paper+=t*uGrain*(.014+.090*min(1.,mix(y,1.-y,uNeg*.75)*2.4));
-    paper*=1.-uDark;
-    o=vec4(vec3(clamp(paper,0.,1.)),1.);
+    vec3 col=vec3(paper);
+    float pos=1.-step(.5,uNeg);
+    if(pos>.5){
+      float mid=smoothstep(.02,.30,y)*(1.-.48*smoothstep(.68,1.,y));
+      vec3 tinted=(col+(uTint-1.)*.015*(1.-y))*mix(vec3(1.),uTint,mid);
+      col=mix(col,tinted,pos);
+    }
+    col*=1.-uDark;
+    o=vec4(clamp(col,0.,1.),1.);
   }`;
   const KEEP = HEAD + `in vec2 v;out vec4 o;uniform sampler2D uL;void main(){vec2 d=1.5/vec2(textureSize(uL,0))*2.;vec2 s=vec2(0.);for(int i=-1;i<2;i++)for(int j=-1;j<2;j++)s+=texture(uL,v+vec2(i,j)*d).rg;o=vec4(s/9.,0,1);}`;
   /* the pulse glitch: whole bands are read from earlier frames, shifted, held or turned over */
@@ -173,12 +233,12 @@
     let lost = false, metalWarm = false, lastLetters = null, lastW = 0, lastH = 0, lastR0 = .33, savedBody = null;
     const NE = 32, NP = 6, COLD_FILM = [5, 7, 10, 14, 18, 26], WARM_FILM = [2, 3, 3, 3, 3, 2];
     const lampD = new Uint8Array(128), dropsBuf = new Float32Array(96), layBuf = new Float32Array(16);
-    const zeroRing = [0, 0, 0, 0], resArr = [0, 0], hfArr = [0, 0], noTurn = [-1, 0, 0, 0];
+    const zeroRing = [0, 0, 0, 0], resArr = [0, 0], hfArr = [0, 0], noTurn = [-1, 0, 0, 0], humSpecArr = [0, 0], tintArr = [1, 1, 1];
     const uSplat = { uHalf: hfArr, uR: 0, uPx: 0 }, uMask = { uS: null, uNorm: 0, uIso: .36 }, uHalfU = { uS: null };
     const uFilm = { uS: null, uM: null, uDx: 0 }, uWave = { uS: null, uM: null, uHalf: hfArr, uC: .42, uDamp: 1, uDrop: dropsBuf, uDrops: 0, uRing: zeroRing };
-    const uLight = { uMap: null, uFilm: null, uWave: null, uLamp: null, uHalf: hfArr, uRes: resArr, uNorm: 0, uIso: .36, uT: 0, uDome: 0, uRel: 0, uRip: 1, uTubes: 0, uTubeW: 0, uSoft: 0, uPanel: 0, uAmb: .95, uRot: 0, uHum: 0, uSwell: 0, uRim: 0, uRimW: 0, uTube0: .22, uKind: 0 };
+    const uLight = { uMap: null, uFilm: null, uWave: null, uLamp: null, uHalf: hfArr, uRes: resArr, uHumSpec: humSpecArr, uNorm: 0, uIso: .36, uT: 0, uDome: 0, uRel: 0, uRip: 1, uTubes: 0, uTubeW: 0, uSoft: 0, uPanel: 0, uAmb: .95, uRot: 0, uHum: 0, uSwell: 0, uRim: 0, uRimW: 0, uTube0: .22, uKind: 0 };
     const uKeep = { uL: null };
-    const uPrint = { uL: null, uType: null, uEcho: null, uRes: resArr, uNeg: 1, uGrain: 0, uAscii: 0, uBlur: 0, uFrame: 0, uT: 0, uCellW: 8, uDark: 0, uDots: 0, uBig: 0, uLay: layBuf, uOld: null, uTurn: noTurn, uHalf: half, uOldLay: 0 };
+    const uPrint = { uL: null, uType: null, uEcho: null, uRes: resArr, uNeg: 1, uGrain: 0, uAscii: 0, uBlur: 0, uFrame: 0, uT: 0, uCellW: 8, uDark: 0, uDots: 0, uBig: 0, uTint: tintArr, uLay: layBuf, uOld: null, uTurn: noTurn, uHalf: half, uOldLay: 0 };
     const uTear = { uPage: null, uRow: null, uRes: resArr, uOn: 0, uRough: 0, uFrame: 0 };
 
     function tex(w, h, int, fmt, type_, data, filt, mip) {
@@ -319,6 +379,7 @@
       gl.bindTexture(gl.TEXTURE_2D, lamp); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 2, gl.RED, gl.UNSIGNED_BYTE, lampD);
       uLight.uMap = m; uLight.uFilm = film; uLight.uWave = T.w0; uLight.uLamp = lamp; uLight.uNorm = norm; uLight.uT = s.t; uLight.uDome = s.dome; uLight.uRel = s.relief;
       uLight.uTubes = s.tubes; uLight.uTubeW = s.tubeW; uLight.uSoft = s.softbox; uLight.uPanel = s.panelL; uLight.uAmb = s.amb === undefined ? .95 : s.amb; uLight.uRot = s.rot;
+      if (s.humSpec) { humSpecArr[0] = s.humSpec[0]; humSpecArr[1] = s.humSpec[1]; } else { humSpecArr[0] = 0; humSpecArr[1] = 0; }
       uLight.uHum = s.hum; uLight.uSwell = s.swell; uLight.uRim = s.rim; uLight.uRimW = s.rimW; uLight.uKind = s.kind;
       full(P.light, uLight, T.light.f, W, H);
     }
@@ -345,6 +406,7 @@
       const frame24 = Math.floor(s.t * 24) % 997;
       uPrint.uL = T.light; uPrint.uType = type; uPrint.uEcho = T.echo; uPrint.uNeg = s.neg; uPrint.uGrain = s.grain; uPrint.uAscii = s.ascii; uPrint.uBlur = s.blur * H / 1080;
       uPrint.uFrame = frame24; uPrint.uT = s.t; uPrint.uCellW = W >= 1500 ? 10 : W >= 1000 ? 8 : 6; uPrint.uDark = s.dark; uPrint.uDots = s.dots; uPrint.uBig = s.big;
+      if (s.tint) { tintArr[0] = s.tint[0]; tintArr[1] = s.tint[1]; tintArr[2] = s.tint[2]; } else { tintArr[0] = tintArr[1] = tintArr[2] = 1; }
       uPrint.uOld = T.old; uPrint.uTurn = s.turn || noTurn; uPrint.uOldLay = oldLay;
       full(P.print, uPrint, T.page.f[page], W, H);
       if (!s.metal) { gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); body.ink(s.body); gl.disable(gl.BLEND); }
@@ -359,5 +421,7 @@
       get half() { return half; }, get S() { return S; }, get W() { return W; }, get H() { return H; }
     };
   }
-  window.Stage = { start };
+  const api = { start, TINT, tintAt, spectrum };
+  if (typeof window !== 'undefined') window.Stage = api;
+  if (typeof module !== 'undefined') module.exports = api;
 })();

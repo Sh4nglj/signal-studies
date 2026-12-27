@@ -3,7 +3,32 @@
    contraction and reads it as film, rays, rings, spiral or dot matrix. At rest every deformation is zero,
    so the outline is an exact circle. The result is one plate of light, which screen.js prints. */
 (function () {
-  const TAU = Math.PI * 2, GOLD = Math.PI * (3 - Math.sqrt(5)), EXT = Fields.EXT, NP = 6, RIM = 3.1 / 3.232;   // RIM: where the resting outline lands on screen, in body units
+  const TAU = Math.PI * 2, GOLD = Math.PI * (3 - Math.sqrt(5)), EXT = typeof Fields !== 'undefined' ? Fields.EXT : 1.06, NP = 6, ND = 3600, RIM = 3.1 / 3.232;   // RIM: where the resting outline lands on screen, in body units
+  // matrix fills the frame (3600), spiral needs fewer (1368), polar fills 18 complete 192-ray rings (3456)
+  const mixN = lay => lay <= 1 ? ND * (1 - .62 * Math.max(0, lay)) : ND * (.38 + .58 * Math.min(1, lay - 1));
+  function morph(initial) {
+    const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+    const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+    const M = { active: false, a: initial || 0, b: initial || 0, front: -1, mix: 0, u: 0, dur: 1.35 };
+    M.snap = sp => { M.active = false; M.a = sp; M.b = sp; M.front = -1; M.mix = 0; M.u = 0; return M; };
+    M.start = (from, to, opt) => {
+      if (from === to) return M.snap(to);
+      M.active = true; M.a = from; M.b = to; M.u = 0;
+      M.dur = Math.max(.2, opt && opt.dur ? opt.dur : 1.35);
+      M.front = 0; M.mix = 0;
+      return M;
+    };
+    M.step = dt => {
+      if (!M.active) return M;
+      M.u = Math.min(1, M.u + Math.max(0, dt) / M.dur);
+      if (M.u >= 1) return M.snap(M.b);
+      const e = M.u * M.u * (3 - 2 * M.u);
+      M.front = e * 1.08;
+      M.mix = smooth(.08, .92, M.u);
+      return M;
+    };
+    return M;
+  }
   const HEAD = '#version 300 es\nprecision highp float;precision highp int;precision highp sampler2D;\nconst float PI=3.14159265359,TAU=6.28318530718;\n#define NP ' + NP + '\n#define EXT ' + EXT.toFixed(4) + '\n#define RIM ' + RIM.toFixed(5) + '\n';
 
   const PERLIN = `
@@ -19,7 +44,7 @@
 
   /* The body. uPulse = (age in s, angle where it starts, strength, period). */
   const BODY = PERLIN + `
-  uniform vec4 uPulse[NP];uniform float uLag,uTwist,uT,uIdle,uSq,uFlesh,uAlarm,uStep19,uDim,uNoise;
+  uniform vec4 uPulse[NP];uniform float uLag,uTwist,uT,uFlowT,uIdle,uSq,uFlesh,uAlarm,uStep19,uDim,uNoise;
   uniform vec2 uRes,uTilt,uPan;uniform float uPx;
   uniform sampler2D uFA,uFB;uniform float uFront;
   float beat(float q){
@@ -67,7 +92,7 @@
   float packet(float u,float th){
     float s=0.;for(int i=0;i<NP;i++){vec4 p=uPulse[i];if(p.z<=0.)continue;float x=(u-p.x*.95+.02)/.055;s+=p.z*exp(-x*x)*step(0.,p.x);}
     float k=floor((th/TAU+.5)*220.),h=fract(sin(k*12.9898)*43758.547),g=fract(h*57.31);
-    float w=fract(u*1.7-uT*(.10+.16*g)+h);s+=smoothstep(.90,.93,w)*smoothstep(1.,.97,w)*.8;
+    float w=fract(u*1.7-uFlowT*(.10+.16*g)+h);s+=smoothstep(.90,.93,w)*smoothstep(1.,.97,w)*.8;
     if(uAlarm>.001){float q=floor((th/TAU+1.)*19.),a1=mod(uStep19-q,19.),a2=mod(uStep19*2.+q,19.);s=s*(1.-.7*uAlarm)+uAlarm*(2.3*exp(-a1*.62)*step(a1,8.)+1.1*exp(-a2*.9)*step(a2,5.));}
     return s;
   }
@@ -90,10 +115,11 @@
     vec2 g=vec2(F(p+vec2(h,0),3.2).r-F(p-vec2(h,0),3.2).r,F(p+vec2(0,h),3.2).r-F(p-vec2(0,h),3.2).r)/(2.*h);
     vec3 N=normalize(vec3(-g*.085+p*.62,1.));float la=uT*.11;vec3 L=normalize(vec3(cos(la)*.62,sin(la)*.62,.72));
     float sp=pow(max(dot(N,L),0.),34.)*uGloss*smoothstep(1.,.96,u);
-    float seam=exp(-pow((u-uFront)/.012,2.))*step(.0,uFront)*step(uFront,1.);
-    float pk=packet(u,atan(p.y,p.x));float li=y*y*uDim*(1.+.75*max(c,0.))+sp+f.b*pk*uFlow*mix(.75,y*y*1.6,min(uAlarm,1.))+seam*.9;
+    float seam=exp(-pow((u-uFront)/.014,2.))*smoothstep(-.01,.05,uFront)*(1.-smoothstep(.94,1.04,uFront));
+    float sm=seam*.9*mix(.55,1.,clamp(uA,0.,1.));
+    float pk=packet(u,atan(p.y,p.x));float li=y*y*uDim*(1.+.75*max(c,0.))+sp+f.b*pk*uFlow*mix(.75,y*y*1.6,min(uAlarm,1.));
     float ed=uEdge*smoothstep(1.-uEdgeW-.006,1.-uEdgeW,u)*smoothstep(1.002,.997,u);
-    o=vec4(li*uA+ed,li*u*uA+ed,0.,1.);
+    o=vec4(li*uA+sm+ed,(li*uA+sm)*u+ed,0.,1.);
   }`;
 
   /* every line in the piece. MODE 0 rays, 1 rings, 2 tentacles, 3 ribs of the oral arms, 4 water, 5 golden-angle web.
@@ -168,7 +194,7 @@
     float st=h11(i*1.7);
     float k1=smoothstep(0.,1.,clamp(uLay*1.6-st*.6,0.,1.)),k2=smoothstep(0.,1.,clamp((uLay-1.)*1.6-st*.6,0.,1.));
     float r1=sqrt((i+.5)/uN),t1=i*(${GOLD.toFixed(12)}+uDiv);vec2 p1=vec2(cos(t1),sin(t1))*r1;
-    float per=192.,ri=mod(i,per),ro=floor(i/per),rows=ceil(uN/per),r2=mix(.07,1.,(ro+.5*mod(ri,2.))/rows);float t2=ri/per*TAU;vec2 p2=vec2(cos(t2),sin(t2))*r2;
+    float per=192.,ri=mod(i,per),ro=floor(i/per),rows=ceil(uN/per),r2=mix(.07,1.,(ro+.5*mod(ri,2.))/rows);float t2=ri/per*TAU+ro*uDiv*45.;vec2 p2=vec2(cos(t2),sin(t2))*r2;
     vec2 rest=mix(p1,p2,k2);
     vec3 e1=eye(body(rest,0.,F(rest,4.).r*.05));
     vec2 g=a.yz,rg;float ug=solve(g,rg);
@@ -176,7 +202,7 @@
     float outw=smoothstep(.995,1.03,ug);vec2 e0=g+vel*uGap*.9*outw;
     float sw=sin(k1*PI)*.9*(1.-r1);vec2 em=mix(e0,e1.xy,k1);em=mat2(cos(sw),sin(sw),-sin(sw),cos(sw))*em;
     vec2 ps=mix(rg,rest,k1);float us=length(ps);
-    vec4 f=F(ps,mix(3.,2.6,k1));float y=f.r*step(us,1.0005);
+    vec4 f=F(ps,mix(3.,2.6,k1));float y=f.r*step(us,1.0005)*mix(1.,step(i+.5,uN),k2);
     float pk=f.b*packet(us,atan(ps.y,ps.x))*uFlow;
     float sp=mix(uGap,1.7725/sqrt(uN)*.98,k1);sp=mix(sp,min(TAU*r2/per,.93/rows*1.35),k2*.8);
     float cov=clamp(y*y*uGain*mix(1.,.45+.55*uDim,min(uAlarm,1.))+pk*.8*mix(1.,y,min(uAlarm,1.)),0.,1.);
@@ -258,7 +284,7 @@
   function start(gl, opt, saved) {
     opt = opt || {};
     let hf = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
-    const small = Math.min(screen.width, screen.height) < 700, FS = opt.field || (small ? 1024 : 2048), ND = 3600, NR = 128, NC = 36, ZOOM = .80;
+    const small = Math.min(screen.width, screen.height) < 700, FS = opt.field || (small ? 1024 : 2048), NR = 128, NC = 36, ZOOM = .80;
     const jobs = [];
     function sh(type, src) { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; }
     function prog(v, f) { const o = { p: gl.createProgram(), u: {} }, a = sh(gl.VERTEX_SHADER, v), b = sh(gl.FRAGMENT_SHADER, f); gl.attachShader(o.p, a); gl.attachShader(o.p, b); gl.linkProgram(o.p); jobs.push([o, a, b]); return o; }
@@ -368,7 +394,7 @@
 
     let lite = saved && saved.lite !== undefined ? saved.lite : small;
     const resArr = [0, 0], cArr = [0, 0], dArr = [0, 0], webFibs = [[21, 1], [34, 1], [55, .8]], limbPairs = [[0, 0], [0, 0]];
-    const common = { uPulse: null, uLag: 0, uTwist: 0, uT: 0, uIdle: 0, uRes: resArr, uTilt: null, uPan: null, uPx: 0, uFA: null, uFB: null, uFront: -1, uSq: 0, uFlesh: 0, uAlarm: 0, uStep19: 0, uDim: 1, uNoise: 0 };
+    const common = { uPulse: null, uLag: 0, uTwist: 0, uT: 0, uFlowT: 0, uIdle: 0, uRes: resArr, uTilt: null, uPan: null, uPx: 0, uFA: null, uFB: null, uFront: -1, uSq: 0, uFlesh: 0, uAlarm: 0, uStep19: 0, uDim: 1, uNoise: 0 };
     const uWater = { uN: 0, uCols: 0, uStep: 0, uWid: .0011, uA: 0 };
     const uArms = { uN: 1400, uLen: 0, uWid: .0010, uA: 0 };
     const uTent = { uN: 0, uLen: 0, uAmp: 0, uWid: 0, uKnob: 0, uBead: 0, uClust: 0, uA: 0 };
@@ -389,7 +415,7 @@
       if (disposed || gl.isContextLost()) return;
       const px = .5 * Math.min(W, H) * .86 * s.zoom, fa = get(s.a), fb = s.front < 0 || s.b === s.a ? fa : get(s.b);
       resArr[0] = W; resArr[1] = H;
-      common.uPulse = s.pulses; common.uLag = s.lag; common.uTwist = s.twist; common.uT = s.t; common.uIdle = s.idle;
+      common.uPulse = s.pulses; common.uLag = s.lag; common.uTwist = s.twist; common.uT = s.t; common.uFlowT = s.flowT !== undefined ? s.flowT : s.t; common.uIdle = s.idle;
       common.uTilt = s.tilt; common.uPan = s.pan; common.uPx = px; common.uFA = fa; common.uFB = fb; common.uFront = s.front;
       common.uSq = s.sq; common.uFlesh = s.flesh; common.uAlarm = s.alarm; common.uStep19 = s.step19; common.uDim = s.dim; common.uNoise = s.noise;
       gl.bindFramebuffer(gl.FRAMEBUFFER, T.acc.f); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ONE, gl.ONE);
@@ -423,8 +449,6 @@
       uFinal.uA = T.acc.t; uFinal.uTr = T.f0.t; uFinal.uB = T.b1.t; uFinal.uTrail = s.trail; uFinal.uGlow = s.glow; uFinal.uFocus = s.focus === undefined ? 1 : s.focus;
       full(P.final, uFinal, out.f, W, H);
     }
-    // the spiral needs fewer dots than the frame-filling matrix
-    const mixN = lay => ND * (1 - .62 * Math.max(0, Math.min(1, lay)));
     /* measured lines and arrows, printed in ink on top of the paper */
     function ink(s) {
       if (disposed || gl.isContextLost()) return;
@@ -433,5 +457,7 @@
     }
     return { light, ink, resize, get, prepare, dispose() { disposed = true; }, set lite(v) { lite = v; }, get lite() { return lite; }, strike(angle, forks, jag) { if (!disposed && !gl.isContextLost()) strike(seeds[0], angle, forks, jag); }, reseed, seeds, NP, ND, float: !!hf };
   }
-  window.Jelly = { start, NP, RIM };
+  const api = { start, morph, mixN, NP, ND, RIM };
+  if (typeof window !== 'undefined') window.Jelly = api;
+  if (typeof module !== 'undefined') module.exports = api;
 })();

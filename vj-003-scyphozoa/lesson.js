@@ -34,20 +34,20 @@
   /* host: the stage. on.next(i): a step has been done. on.end(done): the lesson is over */
   function make(host, on) {
     const el = q => host.querySelector(q), box = el('#lesson'), word = el('#word'), nth = el('#nth'), pads = [...host.querySelectorAll('.drawn')], L = { on: false, i: 0, p: 0, shown: 0, won: 0, alpha: 0 };
-    let films = null, S = 0, wide = true, paths = new Map(), origin = 0, m = {}, last = '', age = 0, wonBeat = 0, dpr = 1;
+    let films = null, S = 0, wide = true, paths = new Map(), origin = 0, m = {}, last = '', age = 0, wonBeat = 0, lastBeat = null, dpr = 1;
 
     /* ---- what counts as done. Each returns how far, 0..1 ---- */
     const there = (x, from, to) => clamp((x - from) / (to - from), 0, 1);
     const hold = (key, yes, dt, s) => { m[key] = yes ? (m[key] || 0) + dt : 0; return m[key] > s; };
     const JUDGE = [
-      s => { const h = s.hands[s.hands.length - 1]; if (!h) return m.a ? .5 : 0; if (!m.a) { const a = h.shut ? 0 : there(h.gap, .70, .17); if (hold('h', a >= 1, s.dt, .08)) m.a = 1; return a * .5; } const b = h.shut ? 0 : there(h.gap, .20, .62); return .5 + .5 * (b >= 1 && !hold('w', true, s.dt, .08) ? .98 : b); },
-      s => { const h = s.hands[0]; if (!h) return m.a ? .5 : 0; if (!m.side) { if (hold('s', Math.abs(h.turn) > .35, s.dt, .20)) m.side = Math.sign(h.turn); return 0; } const x = h.turn * m.side; if (!m.a) { const a = there(x, .45, -.50); if (hold('h', a >= 1, s.dt, .12)) m.a = 1; return a * .5; } const b = there(x, -.45, .45); return .5 + .5 * (b >= 1 && !hold('w', true, s.dt, .10) ? .98 : b); },
-      s => s.shut && s.hands.length ? Math.max(.06, there(s.deep, 0, .55)) : .8 * there(s.deep, 0, .55) * (s.deep > .1 ? 1 : 0),
+      s => { const h = s.hands[s.hands.length - 1]; if (!h) { m.h = m.w = 0; return m.a ? .5 : 0; } if (!m.a) { const a = h.shut ? 0 : there(h.gap, .70, .17); if (hold('h', a >= 1, s.dt, .08)) m.a = 1; return a * .5; } const b = h.shut ? 0 : there(h.gap, .20, .62), done = hold('w', b >= 1, s.dt, .08); return .5 + .5 * (b >= 1 && !done ? .98 : b); },
+      s => { const h = s.hands[0]; if (!h) { m.s = m.h = m.w = 0; return m.a ? .5 : 0; } if (!m.side) { if (hold('s', Math.abs(h.turn) > .35, s.dt, .20)) m.side = Math.sign(h.turn); return 0; } const x = h.turn * m.side; if (!m.a) { const a = there(x, .45, -.50); if (hold('h', a >= 1, s.dt, .12)) m.a = 1; return a * .5; } const b = there(x, -.45, .45), done = hold('w', b >= 1, s.dt, .10); return .5 + .5 * (b >= 1 && !done ? .98 : b); },
+      s => { if (s.shut && s.hands.length) { m.f = (m.f || 0) + s.dt; return Math.max(.06, there(s.deep, 0, .55), there(m.f, 0, 2)); } m.f = 0; return .8 * there(s.deep, 0, .55) * (s.deep > .1 ? 1 : 0); },
       s => s.hands.length && !s.shut ? (s.deep < .10 ? 1 : .30 + .65 * there(s.deep, .55, .10)) : 0,
       s => { const l = s.hands; if (l.length < 2) { m.low = undefined; return 0; } const a = l[0], b = l[l.length - 1], d = clamp((hyp((b.x - a.x) * s.aspect, b.y - a.y) - .28) / .72, 0, 1); m.low = Math.min(m.low === undefined ? 1 : m.low, d); return .2 + .8 * Math.min(there(d, 0, .60), there(d - m.low, 0, .22)); },
       s => s.turns !== m.turns ? 1 : s.armed ? (s.hands.some(h => h.wide) ? .75 : .5) : Math.min(.45, .225 * s.hands.filter(h => h.shut).length)];
 
-    function enter(i, s) { L.i = i; L.p = L.shown = L.won = 0; m = { turns: s.turns }; age = 0; origin = Math.ceil(s.beat - .2); last = ''; word.textContent = STEPS[i].word; nth.textContent = (i + 1) + '/6'; paint(); }
+    function enter(i, s) { L.i = i; L.p = L.shown = L.won = 0; m = { turns: s.turns }; age = 0; origin = Math.ceil(s.beat - .2); lastBeat = s.beat; last = ''; word.textContent = STEPS[i].word; nth.textContent = (i + 1) + '/6'; paint(); }
     function paint() { word.style.setProperty('--p', (L.shown * 100).toFixed(1) + '%'); }
     L.start = s => { if (!films && typeof window !== 'undefined' && window.LINES) films = read(window.LINES); L.on = true; box.hidden = false; L.alpha = 0; L.fit(); enter(0, s); };
     L.enter = enter; L.stop = done => { if (!L.on) return; L.on = false; box.hidden = true; on.end(!!done); };
@@ -75,7 +75,9 @@
       if (!L.won) { L.p = JUDGE[L.i](s); if (L.p >= 1 && age > .9) { L.p = 1; L.won = age; wonBeat = s.beat; on.next(L.i); } else L.p = Math.min(L.p, .98); }
       L.shown += (L.p - L.shown) * k(.07); if (L.won && L.p - L.shown < .01) L.shown = 1; paint(); const out = L.won && age - L.won > .35; L.alpha += ((out ? 0 : 1) - L.alpha) * k(out ? .10 : .16); draw(s.beat, s.colour);
       // the next one comes on a beat, never before the line is full
-      if (L.won && age - L.won > .75 && Math.floor(s.beat) !== Math.floor(s.beat - s.dt * (s.rate || 2.14))) { if (L.i === 5) { if (s.beat - wonBeat > 3) L.stop(true); } else enter(L.i + 1, s); }
+      const crossed = lastBeat !== null && Math.floor(s.beat) > Math.floor(lastBeat);
+      lastBeat = s.beat;
+      if (L.won && age - L.won > .75 && crossed) { if (L.i === 5) { if (s.beat - wonBeat > 3) L.stop(true); } else enter(L.i + 1, s); }
     };
     el('#skip').addEventListener('click', () => L.stop(false)); L.STEPS = STEPS; return L;
   }

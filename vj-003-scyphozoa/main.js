@@ -157,8 +157,9 @@ function boot() {
   /* ---- the tutorial. It only watches: everything your hand does here, it does to the piece ---- */
   const lesson = Lesson.make($('#stage'), { calm, next: i => { if (i < 5) squeeze(.8, undefined, true); }, end: () => { $('#stage').classList.remove('learn'); mark(); wake(); } });
   const watched = dt => ({ dt, beat: S && run && !ext.from && ctx.state === 'running' ? S.beat(heard()) : T * 2.14, rate: S ? 1 / (4 * S.sixteenth) : 2.14, hands: hands.state === 'on' ? hands.list.filter(h => h.age > .25) : [], shut: ride.shut, armed: ride.armed, turns: ride.turns, deep, aspect: hands.aspect, colour: now.neg ? '#0b0b0b' : '#ededed' });
-  function teach(dt) { if (hands.state !== 'on') { lesson.stop(); return; } lesson.step(watched(dt)); }
-  async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; if (!run) { run = true; control(); if (S && !ext.from) S.resume(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
+  let teachWake = 0;
+  function teach(dt) { if (hands.state !== 'on') { lesson.stop(); return; } if (ctx && ctx.state !== 'running') { teachWake += dt; if (teachWake >= .5) { teachWake = 0; awake(); } } else teachWake = 0; lesson.step(watched(dt)); }
+  async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; awake(); if (!run) { run = true; control(); if (S && !ext.from) S.resume(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); teachWake = 0; lesson.start(watched(0)); }
 
   /* ---- one frame ---- */
   const pulseBuf = new Float32Array(E.body.NP * 4), zeroPan = [0, 0], turnOut = [0, 0, 0, 0], viewTilt = [0, 0], tint = Stage.TINT[0].slice(), tintTarget = [1, 1, 1], humSpec = [0, 0], handDrop = [0, 0, .065, 0], flickDrop = [0, 0, .075, 0];
@@ -168,7 +169,9 @@ function boot() {
   const shownBody = { a: 0, b: 0, mix: 0, front: -1, pulses: pulseBuf, lag: 0, twist: 0, t: 0, flowT: 0, idle: 0, focus: 1, sq: .7, flesh: 0, alarm: 0, step19: 0, dim: 1, noise: 0, tilt: viewTilt, pan: zeroPan, zoom: .80, water: 0, limbs: 0, veil: 0, surf: 0, edge: 0, edgeW: 0, gloss: 0, flow: 0, rings: 0, rays: 0, dots: 0, web: 0, lay: 0, div: 0, relief: 1, dt: 0, tail: .6, grow: .05, spin: 0, trail: .3, glow: .3, bolt: 0, head: 2, trace: 0, grown: 0, piv: 0, cut: false };
   const shownObj = { dt: 0, t: 0, neg: 1, dark: 0, step: 0, hard: 0, blur: 0, grain: 0, ascii: 0, big: 0, dots: 0, rough: 0, tear: 0, tint, layers, turn: null, body: null, metal: null };
   function frame(dt) {
-    T += dt; drops.length = 0; ring[0] = ring[1] = ring[2] = ring[3] = 0; values(dt); events(); listen(dt); turning(dt); morph.step(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
+    T += dt; drops.length = 0; ring[0] = ring[1] = ring[2] = ring[3] = 0;
+    if (pinch && !pinch.moved && !pinch.sink) { pinch.held += dt; if (pinch.held >= .24) { pinch.sink = true; press(true); } }
+    values(dt); events(); listen(dt); turning(dt); morph.step(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
     const earNode = ext.from === 'line' && ext.an ? ext.an : S && S.ear;
     if (earNode && ctx && run && !black) spec.sample(earNode, ctx.sampleRate, dt); else spec.decay(dt);
     flowT += dt * (1 + 1.25 * spec.mid + .95 * spec.air);
@@ -317,15 +320,62 @@ function boot() {
   const watch = () => { mon.hidden = !mon.hidden; out.hidden = $('#beat').hidden = mon.hidden; mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
   $('#auto').addEventListener('click', () => { tr.setAuto(!tr.auto); slotT = 0; control(); mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
   $$('input[data-knob]').forEach(r => { const k = r.dataset.knob, set = user => { knob[k] = +r.value / 100; if (user) ride.manual(k); }; r.addEventListener('input', () => set(true)); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(true); }); set(false); });
-  // mouse: click for a contraction from that side, drag to tilt the body
-  let drag = null; canvas.addEventListener('pointermove', e => { wake(); if (drag) { const x = e.clientX - drag.x, y = e.clientY - drag.y; if (Math.hypot(x, y) > 7) drag.far = true; if (drag.far) tiltTo = [clamp(drag.a + y / 260, -1.1, 1.1), clamp(drag.b + x / 260, -1.1, 1.1)]; } }); canvas.addEventListener('pointerdown', e => { if (!live) return; drag = { x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false }; canvas.setPointerCapture(e.pointerId); wake(); });
-  const up = e => { if (drag && !drag.far && e.type === 'pointerup') { const b = canvas.getBoundingClientRect(); if (squeeze(1, Math.atan2(-(e.clientY - b.top - b.height / 2), e.clientX - b.left - b.width / 2))) { env.burst = Math.max(env.burst, .5); if (S && !muted) S.zap(.4, 0); } } drag = null; }; canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('dblclick', () => { tiltTo = [0, 0]; });
+  const foldEl = $('#fold');
+  if (foldEl) foldEl.addEventListener('click', () => { panelEl.classList.toggle('folded'); const folded = panelEl.classList.contains('folded'); foldEl.setAttribute('aria-expanded', String(!folded)); foldEl.textContent = folded ? 'Controls' : 'Hide controls'; wake(); });
+  // mouse & touch: single tap contracts, single drag tilts, two-finger pinch sets Intensity, two-finger hold engages Sink
+  const ptrs = new Map(); let drag = null, pinch = null, multi = false;
+  const pairOf = () => { const it = ptrs.values(); return [it.next().value, it.next().value]; };
+  const clearTouch = () => { if (pinch && pinch.sink) press(false); ptrs.clear(); drag = null; pinch = null; multi = false; };
+  canvas.addEventListener('pointerdown', e => {
+    if (!live) return;
+    ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) { }
+    wake();
+    if (ptrs.size === 1 && !multi) {
+      drag = { id: e.pointerId, x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false };
+    } else if (ptrs.size >= 2) {
+      drag = null; multi = true;
+      if (!pinch) {
+        const [a, b] = pairOf();
+        pinch = { d0: Math.hypot(b.x - a.x, b.y - a.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2, f0: knob.force, moved: false, sink: false, held: 0 };
+      }
+    }
+  });
+  canvas.addEventListener('pointermove', e => {
+    wake();
+    if (ptrs.has(e.pointerId)) ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (ptrs.size >= 2 && pinch) {
+      const [a, b] = pairOf(), d = Math.hypot(b.x - a.x, b.y - a.y), dd = d - pinch.d0, dm = Math.hypot((a.x + b.x) / 2 - pinch.mx, (a.y + b.y) / 2 - pinch.my);
+      if (!pinch.sink && !pinch.moved && Math.abs(dd) > 12) pinch.moved = true;
+      if (!pinch.sink && !pinch.moved && dm > 28) pinch.held = 0;
+      if (pinch.moved) {
+        const span = Math.max(160, Math.min(canvas.clientWidth || 390, canvas.clientHeight || 667) * .55), eff = Math.abs(dd) > 12 ? dd - Math.sign(dd) * 12 : 0;
+        knob.force = clamp(pinch.f0 + eff / span, 0, 1); ride.manual('force'); $('#k-force').value = knob.force * 100;
+      }
+    } else if (drag && drag.id === e.pointerId) {
+      const x = e.clientX - drag.x, y = e.clientY - drag.y;
+      if (Math.hypot(x, y) > 7) drag.far = true;
+      if (drag.far) tiltTo = [clamp(drag.a + y / 260, -1.1, 1.1), clamp(drag.b + x / 260, -1.1, 1.1)];
+    }
+  });
+  const up = e => {
+    ptrs.delete(e.pointerId);
+    if (ptrs.size < 2 && pinch) { if (pinch.sink) press(false); pinch = null; }
+    if (ptrs.size === 0) {
+      if (!multi && drag && drag.id === e.pointerId && !drag.far && e.type === 'pointerup') {
+        const b = canvas.getBoundingClientRect();
+        if (squeeze(1, Math.atan2(-(e.clientY - b.top - b.height / 2), e.clientX - b.left - b.width / 2))) { env.burst = Math.max(env.burst, .5); if (S && !muted) S.zap(.4, 0); }
+      }
+      drag = null; multi = false;
+    }
+  };
+  canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up); canvas.addEventListener('dblclick', () => { tiltTo = [0, 0]; });
   addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
   addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey || !live) return; if (lesson.on && !/^(m|f)$/i.test(e.key)) { if (e.key === 'Escape') lesson.stop(); return; } const k = e.key.toLowerCase(), i = '123456'.indexOf(k), j = 'qwertyuo'.indexOf(k); if (e.target.matches && e.target.matches('input[type=range]') && /^arrow/.test(k)) return;
     if (i >= 0) { own(); if (!LOOK[goal.look].trace) go(goal.look, i); mark(); } else if (j >= 0) { own(); go(j, goal.body); mark(); } else if (k === 'x') another(); else if (k === 'i') setTone(now.neg ? 0 : 1); else if (k === 'g') held = true; else if (k === 'd') { if (!e.repeat) press(true); } else if (k === 'k') wire(); else if (k === 'b') { black = !black; control(); } else if (k === 'm') quiet(!muted); else if (k === 'c') $('#cam').click(); else if (k === 'v') watch(); else if (k === 'a') $('#auto').click(); else if (k === 'n') fresh(); else if (k === 'f') fullscreen(); else if (k === 'h') panelEl.classList.toggle('off');
     else if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); run = !run; if (!run && S) S.events.length = 0; control(); if (run && S && !ext.from) S.resume(ctx.currentTime + .05); if (ext.player && ext.from === 'file') run ? ext.player.play() : ext.player.pause(); say(run ? 'Running' : 'Paused'); }
-  }); addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'g') held = false; if (k === 'd') press(false); }); addEventListener('blur', () => { held = false; press(false); }); panelEl.addEventListener('pointermove', wake); panelEl.addEventListener('focusin', wake);
+  }); addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'g') held = false; if (k === 'd') press(false); }); addEventListener('blur', () => { held = false; clearTouch(); press(false); }); panelEl.addEventListener('pointermove', wake); panelEl.addEventListener('focusin', wake);
 
   document.addEventListener('visibilitychange', () => { if (!document.hidden && S && ctx) S.prune(heard()); awake(); }); addEventListener('pageshow', awake); for (const n of ['pointerdown', 'touchend', 'keydown']) addEventListener(n, awake, true);
   setInterval(control, 33);

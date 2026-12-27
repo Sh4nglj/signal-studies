@@ -130,6 +130,27 @@ function boot() {
     onBassSwap: ev => scheduleBassSwapPulse(ev),
   }) : null;
 
+  const waveformCanvas = $('#waveform-canvas');
+  const waveform = waveformCanvas && decks && window.Waveform ? Waveform.create(waveformCanvas, {
+    decks,
+    beatgrid: window.Beatgrid,
+    isNegative: () => !!now.neg,
+    onFocusChange: id => {
+      renderDeckUi();
+      say('Focus → Deck ' + id);
+    },
+    onSeek: res => {
+      renderDeckUi();
+      if (res && res.ok) {
+        say('Deck ' + res.deckId + ' seek ' + formatTime(res.position));
+      }
+    },
+  }) : null;
+
+  function setJumpPreview(deckId, deltaBeats) {
+    if (waveform) waveform.setJumpPreview(deckId, deltaBeats);
+  }
+
   function triggerBassSwapPulse(ev) {
     squeeze(1.0, undefined, true);
     burstEnv = Math.max(burstEnv, 0.72);
@@ -401,6 +422,7 @@ function boot() {
     now.neg = negVal ? 1 : 0;
     stageEl.classList.toggle('neg', !!now.neg);
     markUi();
+    if (waveform && !hudEl.classList.contains('off')) waveform.render();
     say(now.neg ? 'Negative print' : 'Positive dark-field');
   }
 
@@ -408,6 +430,10 @@ function boot() {
     const hide = forceHidden !== undefined ? !!forceHidden : !hudEl.classList.contains('off');
     hudEl.classList.toggle('off', hide);
     hudShowEl.classList.toggle('on', hide);
+    if (!hide && waveform) {
+      waveform.resize();
+      waveform.render();
+    }
   }
 
   function markUi() {
@@ -767,6 +793,7 @@ function boot() {
     const raw = lastFrameMs ? (t - lastFrameMs) / 1000 : 0.016;
     lastFrameMs = t;
     if (!E || E.lost) {
+      if (waveform && !hudEl.classList.contains('off')) waveform.render();
       uiTick += clamp(raw, 0.004, 0.04);
       if (uiTick >= 0.15) {
         uiTick = 0;
@@ -780,6 +807,7 @@ function boot() {
       once = false;
       frame(dt);
     }
+    if (waveform && !hudEl.classList.contains('off')) waveform.render();
 
     uiTick += dt;
     if (uiTick >= 0.15) {
@@ -935,9 +963,17 @@ function boot() {
   }
 
   $$('[data-jump]').forEach(btn => {
+    const beats = Number(btn.dataset.jump);
+    btn.addEventListener('pointerenter', () => {
+      if (!decks || !waveform) return;
+      waveform.setJumpPreview(decks.getMixState().focused, beats);
+    });
+    btn.addEventListener('pointerleave', () => {
+      if (waveform) waveform.clearJumpPreview();
+    });
     btn.addEventListener('click', () => {
       if (!decks) return;
-      const beats = Number(btn.dataset.jump);
+      if (waveform) waveform.clearJumpPreview();
       const res = decks.beatJump(beats);
       if (res && res.ok) {
         say('Deck ' + res.deckId + ' jump ' + (beats > 0 ? '+' : '') + beats + ' beats');
@@ -1195,8 +1231,11 @@ function boot() {
     ctx,
     decks,
     fx: decks ? decks.fx : null,
+    waveform,
+    setJumpPreview,
     Beatgrid: window.Beatgrid,
     SpeciesFX: window.SpeciesFX,
+    Waveform: window.Waveform,
     gel,
     morph,
     spec,

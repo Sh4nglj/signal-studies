@@ -18,6 +18,7 @@ const MODULES = [
   { file: 'beatgrid.js', globalName: 'Beatgrid', keys: ['MIN_BPM', 'MAX_BPM', 'MIN_RATE', 'MAX_RATE', 'NATIVE_RETURN_SEC', 'resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'], fnKeys: ['resolveSyncRate', 'analyzeBuffer', 'analyzeBufferAsync', 'tapTempoFromTimes', 'beatInfoAt', 'selectPyramidLevel'] },
   { file: 'fx.js', globalName: 'SpeciesFX', keys: ['SPECIES', 'PROFILES', 'MAX_FEEDBACK', 'FILTER_DEADBAND', 'make'], fnKeys: ['make'] },
   { file: 'deck.js', globalName: 'Decks', keys: ['SPECIES', 'STAGES', 'EQ_FULL_HZ', 'EQ_LAYER_IN_HZ', 'EQ_AIR_OUT_HZ', 'BEAT_JUMP_SIZES', 'isAudioFile', 'make'], fnKeys: ['isAudioFile', 'make'] },
+  { file: 'waveform.js', globalName: 'Waveform', keys: ['DEFAULT_WINDOW_SEC', 'trackTimeToScrollX', 'scrollXToTrackTime', 'getVisibleTimeRange', 'getVisibleBeatMarkers', 'computeJumpPreview', 'overviewTimeToX', 'overviewXToTime', 'quantizeSeekTarget', 'computeLayout', 'hitTest', 'describeDeckVisualState', 'create'], fnKeys: ['trackTimeToScrollX', 'scrollXToTrackTime', 'getVisibleTimeRange', 'getVisibleBeatMarkers', 'computeJumpPreview', 'overviewTimeToX', 'overviewXToTime', 'quantizeSeekTarget', 'computeLayout', 'hitTest', 'describeDeckVisualState', 'create'] },
 ];
 
 test('Dual-export modules attach identically to browser window globals with no CommonJS runtime', () => {

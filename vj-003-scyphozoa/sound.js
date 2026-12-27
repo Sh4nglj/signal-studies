@@ -196,5 +196,5 @@
     S.reseed = v => { S.seed = v; kit(); }; S.volume = (v, t) => to(vol.gain, v, t === undefined ? ctx.currentTime : t, .03); S.input = extIn; S.ctx = ctx;
     return S;
   }
-  window.Sound = { make, MIX };
+  const api = { make, MIX }; if (typeof window !== 'undefined') window.Sound = api; if (typeof module !== 'undefined') module.exports = api;
 })();

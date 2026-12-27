@@ -49,12 +49,12 @@
 
     function enter(i, s) { L.i = i; L.p = L.shown = L.won = 0; m = { turns: s.turns }; age = 0; origin = Math.ceil(s.beat - .2); last = ''; word.textContent = STEPS[i].word; nth.textContent = (i + 1) + '/6'; paint(); }
     function paint() { word.style.setProperty('--p', (L.shown * 100).toFixed(1) + '%'); }
-    L.start = s => { if (!films) films = read(window.LINES); L.on = true; box.hidden = false; L.alpha = 0; L.fit(); enter(0, s); };
+    L.start = s => { if (!films && typeof window !== 'undefined' && window.LINES) films = read(window.LINES); L.on = true; box.hidden = false; L.alpha = 0; L.fit(); enter(0, s); };
     L.enter = enter; L.stop = done => { if (!L.on) return; L.on = false; box.hidden = true; on.end(!!done); };
 
     /* ---- the drawn hands stand outside the animal: beside it, or under it when the window is tall ---- */
     L.fit = () => {
-      if (!L.on) return; const W = host.clientWidth, H = host.clientHeight, R = .43 * Math.min(W, H), side = W / 2 - .95 * R; wide = side > 165; dpr = Math.min(2, window.devicePixelRatio || 1);
+      if (!L.on) return; const W = host.clientWidth, H = host.clientHeight, R = .43 * Math.min(W, H), side = W / 2 - .95 * R; wide = side > 165; dpr = Math.min(2, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
       let y, xs; if (wide) { S = Math.min(side / 2.08, H * .185, 230); y = H * .70; xs = [[side * .60], [side * .70, W - side * .70]]; } else { const top = H / 2 + R * 1.02, room = H - 62 - top; S = clamp(room / 2.85, 40, W * .2); y = Math.min(top + 2.08 * S, H - 66 - .75 * S); xs = [[W / 2 - S * .2], [W / 2 - S * 1.06, W / 2 + S * 1.06]]; }
       L.at = { xs, y }; pads.forEach(c => { c.width = Math.round(3.4 * S * dpr); c.height = Math.round(3.5 * S * dpr); c.style.width = 3.4 * S + 'px'; c.style.height = 3.5 * S + 'px'; }); paths.clear(); last = '';
     };
@@ -63,7 +63,7 @@
     // the hand, and behind it where it was a moment ago, like the echo of the picture
     function draw(beat, colour) {
       const st = STEPS[L.i], b = beat - origin, u = ((b % st.beats) + st.beats) % st.beats, edge = st.cut ? Math.min(1, u / .45, (st.beats - u) / .45) : 1, al = L.alpha * edge, js = [0, .30, .62].map((d, i) => Math.round(pose(st, i && st.cut ? Math.max(b - d, b - u) : b - d) * (N - 1))), key = [L.i, js, al.toFixed(2), colour, S].join(); if (key === last) return; last = key;
-      const xs = L.at.xs[st.two ? 1 : 0]; pads.forEach((c, n) => {
+      const xs = L.at.xs[st.two ? 1 : 0]; if (!films) return; pads.forEach((c, n) => {
         const show = n < xs.length; c.style.display = show ? '' : 'none'; if (!show) return; const m = n ? -1 : 1, x = c.getContext('2d'); c.style.left = xs[n] - 1.7 * S + 'px'; c.style.top = L.at.y - 2.35 * S + 'px'; x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, c.width, c.height); x.fillStyle = colour;
         js.map((j, i) => [j, i]).reverse().forEach(([j, i]) => { if (i && j === js[0]) return; const F = films[st.film][j]; x.globalAlpha = al * [1, .24, .13][i]; x.setTransform(m * S * dpr, 0, 0, S * dpr, (1.7 * S + m * F.dx * S) * dpr, 2.35 * S * dpr); x.fill(path(st.film, j, i ? 1 : 0)); });
       });
@@ -79,5 +79,5 @@
     };
     el('#skip').addEventListener('click', () => L.stop(false)); L.STEPS = STEPS; return L;
   }
-  window.Lesson = { make };
+  const api = { make }; if (typeof window !== 'undefined') window.Lesson = api; if (typeof module !== 'undefined') module.exports = api;
 })();

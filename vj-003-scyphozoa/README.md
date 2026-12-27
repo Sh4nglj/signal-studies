@@ -8,7 +8,7 @@ A browser instrument for bare hands and a webcam. Pinch for intensity, turn the 
 
 ## Play
 
-[Open it in the browser](https://youwyouw.github.io/signal-studies/vj-003-scyphozoa/), turn the sound on and allow the camera. Laptop Chrome tracks hands best. On a phone, use headphones for the low end.
+[Open it in the browser](https://sh4nglj.github.io/signal-studies/vj-003-scyphozoa/), turn the sound on and allow the camera. Laptop Chrome tracks hands best. On a phone, use headphones for the low end.
 
 - **Tutorial** demonstrates six gestures with drawn hands. The camera checks each one before the next appears.
 - **Start** opens the instrument directly. Without a camera, the sliders cover the same controls.

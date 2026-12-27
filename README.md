@@ -34,4 +34,4 @@ A hand behind a translucent membrane. An interactive study of touch, attachment 
 
 A jellyfish from above, printed in grain. Play it with bare hands in front of a webcam. Pinch, turn the palm, close a fist.
 
-[Play in the browser](https://youwyouw.github.io/signal-studies/vj-003-scyphozoa/) · [Gestures, keys and source](./vj-003-scyphozoa/README.md)
+[Play in the browser](https://sh4nglj.github.io/signal-studies/vj-003-scyphozoa/) · [Gestures, keys and source](./vj-003-scyphozoa/README.md)

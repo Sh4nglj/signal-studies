@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VJ-005 / Gesture DJ</title>
+<meta name="description" content="Zero-build browser audiovisual DJ study with dual-deck playback and reactive jellyfish visuals.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--paper:#090909;--ink:#ededed;--mid:#9e9e9e;--hair:#ededed38;--panel-bg:#090909cc}
+.neg{color-scheme:light;--paper:#ececec;--ink:#0b0b0b;--mid:#5c5c5c;--hair:#0b0b0b38;--panel-bg:#ecececd9}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+@font-face{font-family:"Fragment Mono";src:url(fragment.woff2) format("woff2");font-display:block}
+body{margin:0;background:var(--paper);color:var(--ink);font:12px/18px "Fragment Mono",ui-monospace,Menlo,Consolas,monospace;overflow:hidden;-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}
+button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+:focus-visible{outline:1px solid var(--ink);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+#stage{position:relative;height:100%;background:var(--paper);color:var(--ink);overflow:hidden}
+#view{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:crosshair}
+.dead::after{content:"This browser cannot render the stage. A current Chrome, Edge, or Safari with WebGL 2 is required.";position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center}
+
+#top-bar{position:absolute;left:20px;right:20px;top:16px;display:flex;align-items:center;justify-content:space-between;gap:16px;pointer-events:none;z-index:3}
+#brand{letter-spacing:.04em;opacity:.82}
+#say{max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:0;transition:opacity .25s;text-align:right}
+#say.on{opacity:1}
+
+#hud-show{position:absolute;right:20px;bottom:16px;z-index:4;padding:4px 8px;border:1px solid var(--hair);background:var(--panel-bg);color:var(--mid);opacity:0;pointer-events:none;transition:opacity .2s}
+#hud-show.on{opacity:1;pointer-events:auto}
+#hud-show:hover{color:var(--ink);border-color:var(--ink)}
+
+#hud{position:absolute;inset:auto 0 0 0;z-index:3;padding:12px 18px 14px;background:var(--panel-bg);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border-top:1px solid var(--hair);display:grid;gap:10px;transition:opacity .28s,transform .28s}
+#hud.off{opacity:0;transform:translateY(12px);pointer-events:none}
+
+.decks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.deck{border:1px solid var(--hair);padding:9px 12px;display:grid;gap:6px;transition:border-color .15s,background .15s}
+.deck.dragover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 10%,transparent)}
+.deck.playing{border-color:color-mix(in srgb,var(--ink) 75%,transparent)}
+.deck-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
+.deck-id{letter-spacing:.08em;color:var(--mid)}
+.deck.playing .deck-id{color:var(--ink)}
+.deck-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.deck-meta{color:var(--mid);white-space:nowrap}
+.deck-actions{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.deck-btns{display:flex;align-items:center;gap:14px}
+.deck-btns button{min-height:26px;border-bottom:1px solid var(--hair);color:var(--ink);white-space:nowrap}
+.deck-btns button:hover{border-bottom-color:var(--ink)}
+.deck-btns button[aria-pressed=true]{border-bottom:2px solid var(--ink)}
+.deck-hint{color:var(--mid);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 24px}
+.set{display:flex;flex-wrap:wrap;align-items:center;gap:0 13px}
+.set-label{color:var(--mid);margin-right:2px;font-size:11px;letter-spacing:.04em;text-transform:uppercase}
+.set button{min-height:28px;color:var(--mid);white-space:nowrap}
+.set button:hover{color:var(--ink)}
+.set button:disabled{opacity:.35;cursor:default}
+.set button[aria-pressed=true]{color:var(--ink);box-shadow:inset 0 -7px 0 -6px var(--ink)}
+
+@media (max-width:860px){
+  .decks{grid-template-columns:1fr}
+  #hud{padding:10px 14px max(12px,env(safe-area-inset-bottom))}
+}
+</style>
+</head>
+<body>
+<main id="stage">
+  <canvas id="view" tabindex="-1" aria-label="Full-bleed jellyfish stage reacting to dual-deck audio."></canvas>
+  <header id="top-bar">
+    <div id="brand">VJ-005 / GESTURE DJ</div>
+    <div id="say" role="status" aria-live="polite"></div>
+  </header>
+  <button type="button" id="hud-show" title="H. Reveal deck controls">HUD [H]</button>
+
+  <section id="hud" aria-label="Dual-Deck Controls">
+    <div class="decks">
+      <div class="deck" id="deck-a" data-deck="A" aria-label="Deck A drop zone">
+        <div class="deck-head">
+          <span class="deck-id">DECK A</span>
+          <span class="deck-title" id="title-a">Synthesizing demo…</span>
+          <span class="deck-meta" id="meta-a">--:--</span>
+        </div>
+        <div class="deck-actions">
+          <div class="deck-btns">
+            <button type="button" id="play-a" data-play="A" aria-pressed="false" title="Space. Play or pause Deck A">Play</button>
+            <button type="button" id="load-a" data-load="A" title="Load a local audio file onto Deck A">Load file</button>
+            <input type="file" id="file-a" data-file="A" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
+          </div>
+          <span class="deck-hint" id="status-a">Drop MP3 / WAV / OGG / FLAC</span>
+        </div>
+      </div>
+
+      <div class="deck" id="deck-b" data-deck="B" aria-label="Deck B drop zone">
+        <div class="deck-head">
+          <span class="deck-id">DECK B</span>
+          <span class="deck-title" id="title-b">Synthesizing demo…</span>
+          <span class="deck-meta" id="meta-b">--:--</span>
+        </div>
+        <div class="deck-actions">
+          <div class="deck-btns">
+            <button type="button" id="play-b" data-play="B" aria-pressed="false" title="Play or pause Deck B">Play</button>
+            <button type="button" id="load-b" data-load="B" title="Load a local audio file onto Deck B">Load file</button>
+            <input type="file" id="file-b" data-file="B" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
+          </div>
+          <span class="deck-hint" id="status-b">Drop MP3 / WAV / OGG / FLAC</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="controls">
+      <div class="set" role="group" aria-label="Species">
+        <span class="set-label">Species</span>
+        <button type="button" data-species="0" title="1">Aurelia</button>
+        <button type="button" data-species="1" title="2">Corona</button>
+        <button type="button" data-species="2" title="3">Specimen</button>
+        <button type="button" data-species="3" title="4">Alarm</button>
+        <button type="button" data-species="4" title="5">Chrysaora</button>
+        <button type="button" data-species="5" title="6">Phyllorhiza</button>
+      </div>
+
+      <div class="set" role="group" aria-label="Reading">
+        <span class="set-label">Reading</span>
+        <button type="button" data-reading="0" title="Q">Film</button>
+        <button type="button" data-reading="1" title="W">Rays</button>
+        <button type="button" data-reading="2" title="E">Rings</button>
+        <button type="button" data-reading="3" title="R">Spiral</button>
+        <button type="button" data-reading="4" title="T">Matrix</button>
+        <button type="button" data-reading="5" title="Y">Trace</button>
+        <button type="button" data-reading="6" title="U">Metal</button>
+        <button type="button" data-reading="7" title="O">Polar</button>
+      </div>
+
+      <div class="set" role="group" aria-label="Stage">
+        <button type="button" id="tone-btn" title="I. Toggle Positive dark-field and Negative print">Positive</button>
+        <button type="button" id="mute-btn" aria-pressed="false" title="M. Mute master audio">Mute</button>
+        <button type="button" id="hud-btn" title="H. Hide bottom controls">Hide HUD</button>
+      </div>
+    </div>
+  </section>
+</main>
+<script src="fields.js"></script>
+<script src="body.js"></script>
+<script src="gel.js"></script>
+<script src="screen.js"></script>
+<script src="hands.js"></script>
+<script src="demo.js"></script>
+<script src="deck.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

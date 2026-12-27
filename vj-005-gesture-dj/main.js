@@ -1,0 +1,831 @@
+/* main.js
+   VJ-005 / Gesture DJ runtime boot.
+   Wires the reused WebGL2 jellyfish stage (all 6 Species, all 8 Readings, context-loss
+   recovery), procedural dual-demo startup synthesis, local audio drag-and-drop / file-picker
+   loading on Deck A & Deck B, and live spectral audio reactivity. */
+function boot() {
+  'use strict';
+
+  const TAU = Math.PI * 2;
+  const $ = q => document.querySelector(q);
+  const $$ = q => [...document.querySelectorAll(q)];
+  const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
+  const mix = (a, b, t) => a + (b - a) * t;
+
+  const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const canvas = $('#view');
+  const stageEl = $('#stage');
+  const hudEl = $('#hud');
+  const hudShowEl = $('#hud-show');
+  const gel = Gel.make(21);
+
+  let sayTimer = 0;
+  function say(text, ms) {
+    const el = $('#say');
+    if (!el) return;
+    el.textContent = text;
+    el.classList.add('on');
+    clearTimeout(sayTimer);
+    sayTimer = setTimeout(() => el.classList.remove('on'), ms || 2600);
+  }
+
+  let E = null;
+  try {
+    E = Stage.start(canvas, {
+      onLost() {
+        say('Graphics context lost — recovering', 5000);
+      },
+      onRestore() {
+        half = 2;
+        once = true;
+        fit();
+        warmFields();
+        say('Graphics restored');
+      },
+    });
+  } catch (err) {
+    console.error('Stage.start failed:', err);
+  }
+  if (!E) {
+    stageEl.classList.add('dead');
+  }
+
+  // Six jellyfish Species traits reused from VJ-003 / Scyphozoa
+  const SPECIES_TRAITS = [
+    { name: 'Aurelia', T: 2.3, sq: 0.74, lag: 0.62, tail: 1.0, trail: 0.26, glow: 0.26, gloss: 0.12, flow: 0.55, veil: 0.95, lamp: { tubes: 8, tubeW: 0.030, relief: 0.045 } },
+    { name: 'Corona', T: 2.1, sq: 0.62, lag: 0.70, tail: 0.70, trail: 0.34, glow: 0.34, gloss: 0.55, flow: 0.25, flesh: 1, lamp: { soft: 1, relief: 0.24 } },
+    { name: 'Specimen', T: 1.6, sq: 0.80, lag: 0.30, tail: 0.30, trail: 0.20, glow: 0.16, gloss: 0.10, flow: 0.45, veil: 0.62, lamp: { panel: 1, relief: 0 } },
+    { name: 'Alarm', T: 1.2, sq: 0.52, lag: 0.18, tail: 0.42, trail: 0.44, glow: 0.46, gloss: 0, flow: 1.40, alarm: 1, dim: 0.36, lamp: { tubes: 19, tubeW: 0.020, relief: 0.05 } },
+    { name: 'Chrysaora', T: 1.9, sq: 0.78, lag: 0.42, tail: 0.60, trail: 0.30, glow: 0.24, gloss: 0.30, flow: 0.40, lamp: { tubes: 16, tubeW: 0.017, relief: 0.03 } },
+    { name: 'Phyllorhiza', T: 2.0, sq: 0.70, lag: 0.46, tail: 0.55, trail: 0.28, glow: 0.22, gloss: 0.40, flow: 0.45, water: 0.35, lamp: { soft: 1, relief: 0.24 } },
+  ];
+
+  // Eight visual Reading treatments (hotkeys Q W E R T Y U O)
+  const READINGS = [
+    { name: 'Film', surf: 1, limbs: 1, veil: 1 },
+    { name: 'Rays', rays: 1, surf: 0.04, limbs: 0.55 },
+    { name: 'Rings', rings: 1, surf: 0.03, limbs: 0.35 },
+    { name: 'Spiral', dots: 0.95, web: 0.55, lay: 1, limbs: 0.25 },
+    { name: 'Matrix', dots: 1, lay: 0, limbs: 0 },
+    { name: 'Trace', surf: 0.62, limbs: 1, veil: 0.35, piv: 1, trace: 1 },
+    { name: 'Metal' },
+    { name: 'Polar', dots: 1, lay: 2, limbs: 0.35, surf: 0.02 },
+  ];
+
+  // Default to dark-field Positive print (neg = 0)
+  const now = { species: 0, reading: 0, neg: 0 };
+  const v = {
+    surf: 1, rays: 0, rings: 0, dots: 0, web: 0, limbs: 1, veil: 0.95,
+    water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1,
+    sq: 0.74, lag: 0.62, tail: 1.0, trail: 0.26, glow: 0.26, gloss: 0.12, flow: 0.55, lay: 1,
+  };
+  const tg = Object.assign({}, v);
+
+  const morph = Jelly.morph(0);
+  const spec = Stage.spectrum();
+  const lamps = new Float32Array(64);
+  const panel = new Float32Array(64).fill(0.85);
+  const pulseBuf = new Float32Array(Jelly.NP * 4);
+  const zeroPan = [0, 0];
+  const turnOut = [0, 0, 0, 0];
+  const viewTilt = [0, 0];
+  const tilt = [0, 0];
+  let tiltTo = [0, 0];
+  const tint = Stage.TINT[0].slice();
+  const tintTarget = Stage.TINT[0].slice();
+  const humSpec = [0, 0];
+  const ring = [0, 0, 0, 0];
+  const drops = [];
+  const layers = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+
+  let T = 0;
+  let flowT = 0;
+  let humPhase = 0;
+  let growT = 0;
+  let breath = 1.4;
+  let lastSqueeze = -9;
+  let prevSub = 0;
+  let kickEnv = 0;
+  let burstEnv = 0;
+  let half = 2;
+  let turn = null;
+  let pulses = [];
+  let scale = 1;
+  let slow = 0;
+  let fast = 0;
+  let recoverWait = 0;
+  let lastFrameMs = 0;
+  let once = true;
+  let shown = null;
+  const baseLite = E ? E.body.lite : false;
+
+  // ---- Audio & Dual-Deck Engine ----
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  const ctx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
+  const decks = ctx ? Decks.make(ctx, { onDeckChange: () => renderDeckUi() }) : null;
+
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return '--:--';
+    const s = Math.floor(sec);
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return m + ':' + (r < 10 ? '0' : '') + r;
+  }
+
+  function loadDemoTracks() {
+    if (!ctx || !decks) return null;
+    const pair = Demo.synthesizePair(ctx);
+    decks.loadBuffer('A', pair.A.buffer, { name: pair.A.name, bpm: pair.A.bpm });
+    decks.loadBuffer('B', pair.B.buffer, { name: pair.B.name, bpm: pair.B.bpm });
+    renderDeckUi();
+    return pair;
+  }
+
+  function renderDeckUi() {
+    if (!decks) return;
+    for (const id of ['A', 'B']) {
+      const k = id.toLowerCase();
+      const st = decks.getState(id);
+      const card = $('#deck-' + k);
+      const title = $('#title-' + k);
+      const meta = $('#meta-' + k);
+      const playBtn = $('#play-' + k);
+      const status = $('#status-' + k);
+      if (!card) continue;
+
+      card.classList.toggle('playing', st.playing);
+      title.textContent = st.name || 'No track loaded';
+      const pos = decks.getPosition(id);
+      const bpmText = st.bpm ? st.bpm + ' BPM · ' : '';
+      meta.textContent = st.loaded ? bpmText + formatTime(pos) + ' / ' + formatTime(st.duration) : '--:--';
+      playBtn.textContent = st.playing ? 'Pause' : 'Play';
+      playBtn.setAttribute('aria-pressed', String(st.playing));
+      playBtn.disabled = !st.loaded || st.loading;
+      status.textContent = st.loading
+        ? 'Decoding audio…'
+        : st.playing
+          ? 'Playing'
+          : st.loaded
+            ? 'Ready · drop MP3 / WAV / OGG / FLAC'
+            : 'Drop MP3 / WAV / OGG / FLAC';
+    }
+    const muteBtn = $('#mute-btn');
+    if (muteBtn) muteBtn.setAttribute('aria-pressed', String(decks.muted));
+  }
+
+  async function handleFileLoad(deckId, file) {
+    if (!decks || !file) return;
+    if (!Decks.isAudioFile(file)) {
+      say('Unsupported file: drop MP3, WAV, OGG, or FLAC');
+      return;
+    }
+    say('Loading ' + file.name + ' onto Deck ' + deckId + '…', 4000);
+    try {
+      const res = await decks.loadFile(deckId, file);
+      if (!res.stale) {
+        say('Deck ' + deckId + ': ' + res.name);
+        squeeze(0.55, undefined, true);
+      }
+    } catch (err) {
+      console.warn('Deck ' + deckId + ' decode failed:', err);
+      say('Could not decode ' + file.name, 4000);
+    }
+  }
+
+  // ---- Contraction Pulses & Visual Switching ----
+  const beatCurve = q => {
+    if (q <= 0) return 0;
+    if (q < 0.20) { const x = q / 0.20; return x * x * (3 - 2 * x); }
+    if (q < 0.52) { const x = (q - 0.20) / 0.32; return 1 - x * x * (3 - 2 * x); }
+    return 0;
+  };
+
+  function squeeze(strength, angle, force) {
+    const B = SPECIES_TRAITS[now.species];
+    if (!force && T - lastSqueeze < B.T * 0.45 + B.lag * 0.65) return false;
+    lastSqueeze = T;
+    pulses.unshift({
+      t: T,
+      a: angle === undefined ? Math.random() * TAU - Math.PI : angle,
+      k: strength,
+      T: B.T,
+    });
+    pulses.length = Math.min(pulses.length, E ? E.body.NP : Jelly.NP);
+    return true;
+  }
+
+  gel.muscle = (u, a) => {
+    let s = 1;
+    for (const p of pulses) {
+      const age = T - p.t;
+      if (age > 3) continue;
+      const d = Math.abs(((a - p.a + Math.PI * 9) % TAU) - Math.PI) / Math.PI;
+      s -= p.k * beatCurve((age - 0.32 * d) / 1.15) * (0.10 + 0.30 * u * u);
+    }
+    return s;
+  };
+
+  function setSpecies(idx) {
+    const target = clamp(idx | 0, 0, SPECIES_TRAITS.length - 1);
+    const L = READINGS[now.reading];
+    if (L.trace && target !== 2) {
+      say('Trace Reading displays Specimen');
+      return;
+    }
+    if (target === now.species) return;
+    const prev = morph.active ? (morph.mix > 0.5 ? morph.b : morph.a) : now.species;
+    now.species = target;
+    if (!calm && L.name !== 'Metal' && !L.trace) {
+      morph.start(prev, target, { dur: 1.25 });
+    } else {
+      morph.snap(L.trace ? 2 : target);
+    }
+    squeeze(0.75, undefined, true);
+    burstEnv = Math.max(burstEnv, 0.35);
+    markUi();
+    say(SPECIES_TRAITS[target].name);
+  }
+
+  function setReading(idx) {
+    const target = clamp(idx | 0, 0, READINGS.length - 1);
+    if (target === now.reading) return;
+    if (!calm && E) {
+      E.turn();
+      turn = { u: 0, beat: 0.48, since: T, soft: 0.15 };
+    }
+    now.reading = target;
+    half = 2;
+    growT = 0;
+    const L = READINGS[target];
+    morph.snap(L.trace ? 2 : now.species);
+    burstEnv = Math.max(burstEnv, 0.45);
+    markUi();
+    say(L.name + ' Reading');
+  }
+
+  function setTone(negVal) {
+    now.neg = negVal ? 1 : 0;
+    stageEl.classList.toggle('neg', !!now.neg);
+    markUi();
+    say(now.neg ? 'Negative print' : 'Positive dark-field');
+  }
+
+  function toggleHud(forceHidden) {
+    const hide = forceHidden !== undefined ? !!forceHidden : !hudEl.classList.contains('off');
+    hudEl.classList.toggle('off', hide);
+    hudShowEl.classList.toggle('on', hide);
+  }
+
+  function markUi() {
+    const traceOn = !!READINGS[now.reading].trace;
+    const shownSp = traceOn ? 2 : now.species;
+    $$('[data-species]').forEach(btn => {
+      const i = +btn.dataset.species;
+      btn.setAttribute('aria-pressed', String(i === shownSp));
+      btn.disabled = traceOn;
+    });
+    $$('[data-reading]').forEach(btn => {
+      btn.setAttribute('aria-pressed', String(+btn.dataset.reading === now.reading));
+    });
+    const toneBtn = $('#tone-btn');
+    if (toneBtn) toneBtn.textContent = now.neg ? 'Negative' : 'Positive';
+  }
+
+  function ringOut() {
+    const u = turn.u;
+    const smooth = (a, b, x) => {
+      x = clamp((x - a) / (b - a), 0, 1);
+      return x * x * (3 - 2 * x);
+    };
+    turnOut[0] = u < 1 ? 1 - Math.pow(1 - Math.max(0, u), 1.9) : 1 + (u - 1) * 2.1;
+    turnOut[1] = 1 - smooth(0.30, 1.25, u);
+    turnOut[2] = Math.max(turn.soft, smooth(0, 0.55, u));
+    turnOut[3] = 0.95 * smooth(0, 0.10, u) * (u < 1 ? 1 : Math.exp(-(u - 1) * 8));
+    return turnOut;
+  }
+
+  // ---- Per-Frame Render ----
+  const shownMetal = {
+    gel, dt: 0, t: 0, kind: 0, drops, ring, lamps, panel,
+    dome: 0.55, relief: 0.045, tubes: 8, tubeW: 0.03, softbox: 0, panelL: 0,
+    size: 1, rot: 0, hum: 0, humSpec, swell: 0.05, rim: 0.96, rimW: 0.14,
+  };
+  const shownBody = {
+    a: 0, b: 0, mix: 0, front: -1, pulses: pulseBuf, lag: 0.62, twist: 0, t: 0, flowT: 0,
+    idle: 0, focus: 1, sq: 0.74, flesh: 0, alarm: 0, step19: 0, dim: 1, noise: 0.012,
+    tilt: viewTilt, pan: zeroPan, zoom: 0.80, water: 0, limbs: 1, veil: 0.95, surf: 1,
+    edge: 0.95, edgeW: 0.012, gloss: 0.12, flow: 0.55, rings: 0, rays: 0, dots: 0,
+    web: 0, lay: 1, div: 0, relief: 1, dt: 0, tail: 1.0, grow: 0.05, spin: 0,
+    trail: 0.26, glow: 0.26, bolt: 0, head: 2, trace: 0, grown: 0, piv: 0, cut: false,
+  };
+  const shownObj = {
+    dt: 0, t: 0, neg: 0, dark: 0, step: 0, hard: 0, blur: 0, grain: 0.45,
+    ascii: 0.25, big: 0, dots: 0, rough: 0, tear: 0, tint, layers,
+    turn: null, body: null, metal: null,
+  };
+
+  function frame(dt) {
+    T += dt;
+    drops.length = 0;
+    ring[0] = ring[1] = ring[2] = ring[3] = 0;
+
+    morph.step(dt);
+    if (turn) {
+      turn.u += dt / turn.beat;
+      if (T - turn.since > 4 || (turn.u > 1 && 1 + (turn.u - 1) * 2.1 > Math.hypot(E.half[0], E.half[1]) * 1.25 + 0.1)) {
+        turn = null;
+      }
+    }
+
+    const anyPlaying = !!(decks && (decks.decks.A.playing || decks.decks.B.playing) && ctx && ctx.state === 'running');
+    if (anyPlaying && decks.analyser) {
+      spec.sample(decks.analyser, ctx.sampleRate, dt);
+    } else {
+      spec.decay(dt);
+    }
+
+    // Audio-reactive sub-kick transient detection
+    const subDelta = spec.sub - prevSub;
+    prevSub = spec.sub;
+    if (anyPlaying && subDelta > 0.08 && spec.sub > 0.28) {
+      kickEnv = Math.max(kickEnv, clamp(spec.sub * 1.15, 0, 1));
+      squeeze(0.35 + 0.50 * spec.sub);
+      ring[0] = gel.cx;
+      ring[1] = gel.cy;
+      ring[2] = 0.06;
+      ring[3] = 0.004 * spec.sub;
+    }
+
+    // Gentle ambient breath contraction when silent
+    breath -= dt;
+    if (breath < 0 && !anyPlaying) {
+      squeeze(0.55);
+      breath = 3.4;
+    }
+
+    flowT += dt * (1 + 1.25 * spec.mid + 0.95 * spec.air);
+    humPhase = (humPhase + dt * (1.2 + 3.2 * spec.low + 2.4 * spec.mid)) % (TAU * 16);
+    kickEnv *= Math.exp(-dt / 0.10);
+    burstEnv *= Math.exp(-dt / 0.18);
+
+    const B = SPECIES_TRAITS[now.species];
+    const L = READINGS[now.reading];
+    const metal = L.name === 'Metal';
+    const k = 1 - Math.exp(-dt / 0.14);
+
+    tg.surf = L.surf || 0;
+    tg.rays = L.rays || 0;
+    tg.rings = L.rings || 0;
+    tg.dots = L.dots || 0;
+    tg.web = L.web || 0;
+    tg.limbs = L.limbs || 0;
+    tg.veil = (L.veil || 0) * (B.veil || 0);
+    tg.water = L.name === 'Film' ? (B.water || 0) : 0;
+    tg.piv = L.piv || 0;
+    tg.trace = L.trace || 0;
+    tg.flesh = B.flesh || 0;
+    tg.alarm = B.alarm || 0;
+    tg.dim = B.dim || 1;
+    tg.sq = B.sq;
+    tg.lag = B.lag;
+    tg.tail = B.tail;
+    tg.trail = B.trail;
+    tg.glow = B.glow;
+    tg.gloss = B.gloss;
+    tg.flow = B.flow;
+
+    const hadDots = v.dots >= 0.05;
+    const snapped = half > 0;
+    for (const key in tg) {
+      v[key] = mix(v[key], tg[key], snapped ? 1 : k);
+    }
+    half = Math.max(0, half - 1);
+
+    if (L.lay !== undefined) {
+      if (!hadDots || calm) {
+        v.lay = L.lay;
+      } else {
+        const rate = Math.abs(L.lay - v.lay) > 1.05 ? dt / 0.55 : dt / 0.85;
+        v.lay = clamp(v.lay + Math.sign(L.lay - v.lay) * rate, Math.min(v.lay, L.lay), Math.max(v.lay, L.lay));
+      }
+    }
+
+    for (let i = 0; i < 2; i++) {
+      tilt[i] = mix(tilt[i], tiltTo[i], 1 - Math.exp(-dt / 0.22));
+      viewTilt[i] = clamp(tilt[i], -1.2, 1.2);
+    }
+
+    const spNow = L.trace ? 2 : now.species;
+    if (!metal && !L.trace && morph.active) {
+      Stage.tintAt(tintTarget, morph.a, morph.b, morph.mix);
+    } else {
+      Stage.tintAt(tintTarget, spNow, spNow, 0);
+    }
+    const tk = snapped ? 1 : 1 - Math.exp(-dt / 0.18);
+    for (let i = 0; i < 3; i++) tint[i] = mix(tint[i], tintTarget[i], tk);
+
+    // Compact active pulses into shader uniform array
+    let wp = 0;
+    for (let i = 0; i < pulses.length; i++) {
+      if (T - pulses[i].t < 9) pulses[wp++] = pulses[i];
+    }
+    pulses.length = wp;
+    pulseBuf.fill(0);
+    for (let i = 0; i < pulses.length; i++) {
+      const p = pulses[i];
+      pulseBuf[i * 4] = T - p.t;
+      pulseBuf[i * 4 + 1] = p.a;
+      pulseBuf[i * 4 + 2] = p.k;
+      pulseBuf[i * 4 + 3] = p.T;
+    }
+
+    growT = L.trace ? growT + dt : 0;
+    const grown = clamp(growT / 6, 0, 1.2);
+    const stepN = Math.floor(T * 8);
+
+    // Echo trail layers
+    const echoAmt = 0.28 + 0.35 * spec.mid;
+    layers[0][0] = 0.18; layers[0][1] = 1.08; layers[0][2] = 0.28 * echoAmt;
+    layers[1][0] = 0.36; layers[1][1] = 1.24; layers[1][2] = 0.20 * echoAmt;
+    layers[2][0] = 0.60; layers[2][1] = 1.52; layers[2][2] = 0.14 * echoAmt;
+
+    shownObj.dt = dt;
+    shownObj.t = T;
+    shownObj.neg = now.neg;
+    shownObj.dark = 0;
+    shownObj.step = stepN;
+    shownObj.hard = burstEnv;
+    shownObj.blur = 0.8;
+    shownObj.grain = 0.42 + 0.25 * spec.air;
+    shownObj.ascii = 0.22;
+    shownObj.big = 0;
+    shownObj.dots = 0;
+    shownObj.rough = 0;
+    shownObj.tear = calm ? 0 : clamp(kickEnv * 0.14 + burstEnv * 0.45, 0, 0.8);
+    shownObj.turn = turn ? ringOut() : null;
+    shownObj.body = null;
+    shownObj.metal = null;
+    shown = shownObj;
+
+    if (metal) {
+      gel.step(dt);
+      const q = B.lamp;
+      const flick = 0.80 + 0.20 * clamp(spec.mid * 1.4, 0, 1);
+      for (let i = 0; i < 64; i++) {
+        lamps[i] = Math.max((B.alarm ? 0.12 : 0.90) * flick, lamps[i] * Math.exp(-dt / 0.16));
+        panel[i] = mix(panel[i], 0.82, 1 - Math.exp(-dt / 0.5));
+      }
+      shownMetal.dt = dt;
+      shownMetal.t = T;
+      shownMetal.kind = now.species;
+      shownMetal.dome = 0.55 + 0.12 * kickEnv;
+      shownMetal.relief = q.relief * (1 + 1.4 * spec.mid);
+      shownMetal.tubes = q.tubes || 0;
+      shownMetal.tubeW = (q.tubeW || 0.03) * (1 + 0.45 * kickEnv);
+      shownMetal.softbox = (q.soft || 0) * flick;
+      shownMetal.panelL = q.panel || 0;
+      shownMetal.size = 1 + 0.04 * spec.sub;
+      shownMetal.rot = T * 0.045;
+      shownMetal.hum = 0.004 * spec.sub + 0.003 * spec.low + 0.0018 * spec.mid;
+      humSpec[0] = clamp(spec.mid * 0.75 + spec.air * 0.85, 0, 1);
+      humSpec[1] = humPhase;
+      shownMetal.swell = 0.05 + 0.06 * spec.low + 0.04 * spec.mid;
+      shownMetal.rim = 0.96;
+      shownMetal.rimW = 0.14 + 0.50 * kickEnv;
+      shown.metal = shownMetal;
+    } else {
+      const sb = shownBody;
+      const morphing = !L.trace && morph.active;
+      sb.a = morphing ? morph.a : spNow;
+      sb.b = morphing ? morph.b : spNow;
+      sb.mix = morphing ? morph.mix : 0;
+      sb.front = morphing ? morph.front : -1;
+      sb.lag = v.lag;
+      sb.twist = (B.flesh ? 0.05 : 0.06) * Math.sin(T * 0.21) + (L.name === 'Spiral' ? 0.6 * Math.sin(T * 0.19 + 0.6) : 0);
+      sb.t = T;
+      sb.flowT = flowT;
+      sb.idle = 0.025 * kickEnv + 0.015 * spec.sub;
+      sb.zoom = 0.80;
+      sb.focus = 1;
+      sb.sq = v.sq;
+      sb.flesh = L.trace ? 0 : v.flesh;
+      sb.alarm = L.trace ? 0 : v.alarm;
+      sb.step19 = stepN % 361;
+      sb.dim = L.trace ? 1 : v.dim + 0.35 * kickEnv * v.alarm;
+      sb.noise = clamp(0.014 + 0.055 * spec.low + 0.032 * spec.air + 0.025 * spec.sub, 0, 0.28) * (L.trace ? 0.3 : 1);
+      sb.water = v.water;
+      sb.limbs = v.limbs;
+      sb.veil = v.veil;
+      sb.surf = v.surf;
+      sb.edge = L.trace ? 0 : 0.95;
+      sb.edgeW = 0.010 + 0.060 * kickEnv;
+      sb.gloss = v.gloss;
+      sb.flow = v.flow * (0.7 + 0.65 * spec.mid + 0.55 * spec.air);
+      sb.rings = v.rings;
+      sb.rays = v.rays;
+      sb.dots = v.dots;
+      sb.web = v.web;
+      sb.lay = v.lay;
+      sb.div = 0;
+      sb.relief = 1;
+      sb.dt = dt;
+      sb.tail = v.tail;
+      sb.grow = 0.05 + 0.08 * spec.low;
+      sb.spin = 0;
+      sb.trail = v.trail;
+      sb.glow = v.glow * (1 + 0.45 * spec.air);
+      sb.bolt = 0;
+      sb.head = 2;
+      sb.trace = v.trace;
+      sb.grown = grown;
+      sb.piv = v.piv;
+      sb.cut = snapped;
+      shown.body = sb;
+    }
+
+    if (turn) {
+      shown.turn[0] *= metal ? 0.84 * shown.metal.size : (1 + shown.body.idle) * (shown.body.zoom / 0.80);
+    }
+
+    if (E) E.draw(shown);
+  }
+
+  // ---- Sizing, Pre-warming & Animation Loop ----
+  function fit() {
+    if (!E) return;
+    const w = Math.max(64, canvas.clientWidth);
+    const h = Math.max(64, canvas.clientHeight);
+    let k = scale;
+    const cap = 1.9e6;
+    if (w * h * k * k > cap) k = Math.sqrt(cap / (w * h));
+    E.resize(Math.round(w * k), Math.round(h * k), 0.33);
+    canvas.style.imageRendering = k === 1 ? 'pixelated' : 'auto';
+  }
+
+  let warmGen = 0;
+  function warmFields() {
+    if (!E) return;
+    const gen = ++warmGen;
+    let next = 0;
+    const step = () => {
+      if (gen !== warmGen || E.lost || next >= 6) return;
+      const k = next++;
+      const p = E.body.prepare ? E.body.prepare(k) : (E.body.get(k), Promise.resolve());
+      p.then(() => setTimeout(step, 40), () => setTimeout(step, 160));
+    };
+    setTimeout(step, 120);
+  }
+
+  let uiTick = 0;
+  function loop(t) {
+    requestAnimationFrame(loop);
+    if (document.hidden) {
+      lastFrameMs = 0;
+      return;
+    }
+    const raw = lastFrameMs ? (t - lastFrameMs) / 1000 : 0.016;
+    lastFrameMs = t;
+    if (!E || E.lost) {
+      uiTick += clamp(raw, 0.004, 0.04);
+      if (uiTick >= 0.15) {
+        uiTick = 0;
+        renderDeckUi();
+      }
+      return;
+    }
+
+    const dt = clamp(raw, 0.004, 0.04);
+    if (!calm || once) {
+      once = false;
+      frame(dt);
+    }
+
+    uiTick += dt;
+    if (uiTick >= 0.15) {
+      uiTick = 0;
+      renderDeckUi();
+    }
+
+    if (raw > 0.25) return;
+    if (raw > 0.040) {
+      slow++;
+      fast = 0;
+      if (slow > 45) {
+        slow = 0;
+        recoverWait = Math.min(600, Math.max(180, recoverWait * 2 || 180));
+        if (scale > 0.5) {
+          scale = Math.max(0.5, scale * 0.82);
+          fit();
+        } else if (!E.body.lite) {
+          E.body.lite = true;
+        }
+      }
+    } else {
+      slow = Math.max(0, slow - 1);
+      if (recoverWait > 0) recoverWait--;
+      else if (raw < 0.022 && (scale < 1 || E.body.lite !== baseLite)) {
+        fast++;
+        if (fast > 180) {
+          fast = 0;
+          recoverWait = 90;
+          if (E.body.lite && !baseLite) E.body.lite = false;
+          else if (scale < 1) {
+            scale = scale / 0.82 > 0.96 ? 1 : scale / 0.82;
+            fit();
+          }
+        }
+      } else if (raw >= 0.028) {
+        fast = Math.max(0, fast - 2);
+      }
+    }
+  }
+
+  // ---- UI Event Wiring ----
+  $$('[data-play]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const id = btn.dataset.play;
+      if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+      decks.togglePlay(id);
+      renderDeckUi();
+    });
+  });
+
+  $$('[data-load]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.load.toLowerCase();
+      const input = $('#file-' + id);
+      if (input) input.click();
+    });
+  });
+
+  $$('[data-file]').forEach(input => {
+    input.addEventListener('change', e => {
+      const file = e.target.files && e.target.files[0];
+      if (file) handleFileLoad(input.dataset.file, file);
+      e.target.value = '';
+    });
+  });
+
+  $$('[data-deck]').forEach(card => {
+    const deckId = card.dataset.deck;
+    card.addEventListener('dragenter', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.add('dragover');
+    });
+    card.addEventListener('dragover', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.add('dragover');
+    });
+    card.addEventListener('dragleave', e => {
+      if (!card.contains(e.relatedTarget)) card.classList.remove('dragover');
+    });
+    card.addEventListener('drop', e => {
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.remove('dragover');
+      const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (file) handleFileLoad(deckId, file);
+    });
+  });
+
+  // Fallback window drop targets whichever deck is currently idle (prefers B if A is playing)
+  addEventListener('dragover', e => e.preventDefault());
+  addEventListener('drop', e => {
+    e.preventDefault();
+    const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+    if (!file || !decks) return;
+    const targetDeck = decks.decks.A.playing && !decks.decks.B.playing ? 'B' : 'A';
+    handleFileLoad(targetDeck, file);
+  });
+
+  $$('[data-species]').forEach(btn => {
+    btn.addEventListener('click', () => setSpecies(+btn.dataset.species));
+  });
+
+  $$('[data-reading]').forEach(btn => {
+    btn.addEventListener('click', () => setReading(+btn.dataset.reading));
+  });
+
+  const toneBtn = $('#tone-btn');
+  if (toneBtn) toneBtn.addEventListener('click', () => setTone(now.neg ? 0 : 1));
+
+  const muteBtn = $('#mute-btn');
+  if (muteBtn) {
+    muteBtn.addEventListener('click', () => {
+      if (!decks) return;
+      decks.setMuted(!decks.muted);
+      renderDeckUi();
+      say(decks.muted ? 'Muted' : 'Audio on');
+    });
+  }
+
+  const hudBtn = $('#hud-btn');
+  if (hudBtn) hudBtn.addEventListener('click', () => toggleHud(true));
+  if (hudShowEl) hudShowEl.addEventListener('click', () => toggleHud(false));
+
+  // Canvas tap contraction & drag tilt
+  let drag = null;
+  canvas.addEventListener('pointerdown', e => {
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false };
+    try { canvas.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  canvas.addEventListener('pointermove', e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    const dx = e.clientX - drag.x;
+    const dy = e.clientY - drag.y;
+    if (Math.hypot(dx, dy) > 7) drag.far = true;
+    if (drag.far) {
+      tiltTo = [clamp(drag.a + dy / 260, -1.1, 1.1), clamp(drag.b + dx / 260, -1.1, 1.1)];
+    }
+  });
+  const endDrag = e => {
+    if (!drag || drag.id !== e.pointerId) return;
+    if (!drag.far && e.type === 'pointerup') {
+      const rect = canvas.getBoundingClientRect();
+      squeeze(0.95, Math.atan2(-(e.clientY - rect.top - rect.height / 2), e.clientX - rect.left - rect.width / 2), true);
+    }
+    drag = null;
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('dblclick', () => { tiltTo = [0, 0]; });
+
+  // Keyboard shortcuts: 1-6 Species, Q/W/E/R/T/Y/U/O Readings, Space Play/Pause A, M Mute, H HUD, I Print tone
+  addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = e.target && e.target.tagName;
+    if (tag === 'INPUT' && e.target.type !== 'button') return;
+
+    const k = e.key.toLowerCase();
+    const spIdx = '123456'.indexOf(k);
+    const rdIdx = 'qwertyuo'.indexOf(k);
+
+    if (spIdx >= 0) {
+      setSpecies(spIdx);
+    } else if (rdIdx >= 0) {
+      setReading(rdIdx);
+    } else if (k === 'i') {
+      setTone(now.neg ? 0 : 1);
+    } else if (k === 'h') {
+      toggleHud();
+    } else if (k === 'm') {
+      if (decks) {
+        decks.setMuted(!decks.muted);
+        renderDeckUi();
+        say(decks.muted ? 'Muted' : 'Audio on');
+      }
+    } else if (k === ' ' && !(e.target && e.target.closest && e.target.closest('button'))) {
+      e.preventDefault();
+      if (decks) {
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+        decks.togglePlay('A');
+        renderDeckUi();
+      }
+    }
+  });
+
+  // Boot visuals (call E.resize before first E.draw!) & synthesize startup demos
+  if (E) {
+    const glyphImg = new Image();
+    glyphImg.onload = () => E.letters(glyphImg);
+    glyphImg.src = 'letters.png';
+
+    new ResizeObserver(() => {
+      fit();
+      once = true;
+    }).observe(canvas);
+
+    fit();
+  }
+  markUi();
+  loadDemoTracks();
+  warmFields();
+  requestAnimationFrame(loop);
+
+  window.__vj005 = {
+    E,
+    ctx,
+    decks,
+    gel,
+    morph,
+    spec,
+    now,
+    SPECIES_TRAITS,
+    READINGS,
+    setSpecies,
+    setReading,
+    setTone,
+    toggleHud,
+    loadDemoTracks,
+    handleFileLoad,
+    squeeze,
+    fit,
+    warmFields,
+    get shown() { return shown; },
+  };
+}
+
+requestAnimationFrame(() => setTimeout(boot, 0));

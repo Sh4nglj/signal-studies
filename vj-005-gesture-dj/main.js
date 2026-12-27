@@ -33,11 +33,15 @@ function boot() {
   try {
     E = Stage.start(canvas, {
       onLost() {
+        turn = null;
         say('Graphics context lost — recovering', 5000);
       },
       onRestore() {
+        turn = null;
         half = 2;
         once = true;
+        const L = READINGS[now.reading];
+        morph.snap(L && L.trace ? 2 : now.species);
         fit();
         warmFields();
         say('Graphics restored');
@@ -470,7 +474,10 @@ function boot() {
   const ctx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
   const decks = ctx ? Decks.make(ctx, {
     onDeckChange: () => renderDeckUi(),
-    onMixChange: () => renderDeckUi(),
+    onMixChange: mix => {
+      if (mix && mix.stage !== 'swapped') clearTimeout(swapPulseTimer);
+      renderDeckUi();
+    },
     onBassSwap: ev => scheduleBassSwapPulse(ev),
   }) : null;
 
@@ -686,6 +693,7 @@ function boot() {
         squeeze(0.55, undefined, true);
       }
     } catch (err) {
+      if (err && err.stale) return;
       console.warn('Deck ' + deckId + ' decode failed:', err);
       say('Could not decode ' + file.name, 4000);
     }
@@ -748,7 +756,7 @@ function boot() {
   function setReading(idx) {
     const target = clamp(idx | 0, 0, READINGS.length - 1);
     if (target === now.reading) return;
-    if (!calm && E) {
+    if (!calm && E && !E.lost) {
       E.turn();
       turn = { u: 0, beat: 0.48, since: T, soft: 0.15 };
     }
@@ -794,9 +802,8 @@ function boot() {
     $$('[data-reading]').forEach(btn => {
       btn.setAttribute('aria-pressed', String(+btn.dataset.reading === now.reading));
     });
-    if (camBtn) camBtn.addEventListener('click', () => { toggleCamera(); });
 
-  const toneBtn = $('#tone-btn');
+    const toneBtn = $('#tone-btn');
     if (toneBtn) toneBtn.textContent = now.neg ? 'Negative' : 'Positive';
   }
 
@@ -876,7 +883,8 @@ function boot() {
     morph.step(dt);
     if (turn) {
       turn.u += dt / turn.beat;
-      if (T - turn.since > 4 || (turn.u > 1 && 1 + (turn.u - 1) * 2.1 > Math.hypot(E.half[0], E.half[1]) * 1.25 + 0.1)) {
+      const halfDiag = E && E.half ? Math.hypot(E.half[0], E.half[1]) : 2;
+      if (T - turn.since > 4 || (turn.u > 1 && 1 + (turn.u - 1) * 2.1 > halfDiag * 1.25 + 0.1)) {
         turn = null;
       }
     }
@@ -1126,7 +1134,7 @@ function boot() {
     const gen = ++warmGen;
     let next = 0;
     const step = () => {
-      if (gen !== warmGen || E.lost || next >= 6) return;
+      if (gen !== warmGen || !E || E.lost || next >= 6) return;
       const k = next++;
       const p = E.body.prepare ? E.body.prepare(k) : (E.body.get(k), Promise.resolve());
       p.then(() => setTimeout(step, 40), () => setTimeout(step, 160));
@@ -1310,7 +1318,38 @@ function boot() {
     });
   }
 
-  addEventListener('blur', () => releaseFreeze());
+  addEventListener('blur', () => {
+    releaseFreeze();
+    if (waveform && typeof waveform.cancelDrag === 'function') waveform.cancelDrag();
+    drag = null;
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    lastFrameMs = 0;
+    uiTick = 0;
+    slow = 0;
+    fast = 0;
+    if (document.hidden) {
+      releaseFreeze();
+      pendingGestureFreezeReleaseAt = null;
+      heldGestureFreezeAmt = 0;
+      prevGesturePinching = false;
+      clearTimeout(swapPulseTimer);
+      drag = null;
+      if (waveform) {
+        waveform.clearJumpPreview();
+        if (typeof waveform.cancelDrag === 'function') waveform.cancelDrag();
+      }
+      if (decks && !decks.decks.A.playing && !decks.decks.B.playing) {
+        spec.reset();
+      }
+    } else {
+      once = true;
+      if (waveform && !hudEl.classList.contains('off')) waveform.render();
+      renderDeckUi();
+      renderFxUi();
+    }
+  });
 
   // ---- UI Event Wiring ----
   const mixAdvanceBtn = $('#mix-advance-btn');

@@ -1014,6 +1014,7 @@
       setJumpPreview,
       clearJumpPreview,
       getJumpPreview,
+      cancelDrag() { dragState = null; },
       getLayout() { return layout; },
       setWindowSec(sec) {
         if (Number.isFinite(sec) && sec > 0) {

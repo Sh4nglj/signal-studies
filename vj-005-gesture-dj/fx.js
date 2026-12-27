@@ -202,13 +202,71 @@
     const o = opts || {};
 
     const G = v => { const g = ctx.createGain(); g.gain.value = v; return g; };
+    const makeStubParam = init => ({
+      value: init,
+      setValueAtTime(v) { this.value = v; },
+      setTargetAtTime(v) { this.value = v; },
+      linearRampToValueAtTime(v) { this.value = v; },
+      exponentialRampToValueAtTime(v) { this.value = v; },
+      cancelScheduledValues() {},
+      cancelAndHoldAtTime() {},
+    });
+    const hasDelay = typeof ctx.createDelay === 'function';
+    const hasOsc = typeof ctx.createOscillator === 'function';
+    const C = () => {
+      if (typeof ctx.createConvolver === 'function') return ctx.createConvolver();
+      const g = G(1);
+      g.normalize = true;
+      g.buffer = null;
+      return g;
+    };
+    const D = (maxSec, initSec) => {
+      if (hasDelay) {
+        const d = ctx.createDelay(maxSec);
+        d.delayTime.value = initSec;
+        return d;
+      }
+      const g = G(1);
+      g.delayTime = makeStubParam(initSec);
+      return g;
+    };
+    const W = (curve, oversample) => {
+      if (typeof ctx.createWaveShaper === 'function') {
+        const w = ctx.createWaveShaper();
+        w.curve = curve;
+        w.oversample = oversample;
+        return w;
+      }
+      const g = G(1);
+      g.curve = curve;
+      g.oversample = oversample;
+      return g;
+    };
+    const P = panVal => {
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = panVal;
+        return p;
+      }
+      const g = G(1);
+      g.pan = makeStubParam(panVal);
+      return g;
+    };
     const F = (type, freq, q, gainDb) => {
-      const b = ctx.createBiquadFilter();
-      b.type = type;
-      b.frequency.value = freq;
-      b.Q.value = q !== undefined ? q : Q_NEUTRAL;
-      if (gainDb !== undefined && b.gain) b.gain.value = gainDb;
-      return b;
+      if (typeof ctx.createBiquadFilter === 'function') {
+        const b = ctx.createBiquadFilter();
+        b.type = type;
+        b.frequency.value = freq;
+        b.Q.value = q !== undefined ? q : Q_NEUTRAL;
+        if (gainDb !== undefined && b.gain) b.gain.value = gainDb;
+        return b;
+      }
+      const g = G(1);
+      g.type = type;
+      g.frequency = makeStubParam(freq);
+      g.Q = makeStubParam(q !== undefined ? q : Q_NEUTRAL);
+      g.gain = makeStubParam(gainDb !== undefined ? gainDb : 0);
+      return g;
     };
 
     // ---- Stage 1: Input -> Master Bipolar Filter -> Freeze HPF ----
@@ -228,9 +286,11 @@
     // ---- Stage 2: Parallel Master Reverb & Tempo-Synced Dual-Tap Dub Delay ----
     const reverbSend = G(0);
     const reverbHP = F('highpass', 210, 0.55);
-    const mainConvolver = ctx.createConvolver();
+    const mainConvolver = C();
     mainConvolver.normalize = true;
-    mainConvolver.buffer = makeReverbIR(ctx, 2.8, 91, false);
+    if (typeof ctx.createConvolver === 'function') {
+      mainConvolver.buffer = makeReverbIR(ctx, 2.8, 91, false);
+    }
     const reverbToneLP = F('lowpass', 8500, 0.5);
     const reverbReturn = G(0.88);
     freezeHP.connect(reverbSend);
@@ -246,21 +306,16 @@
 
     const dubSend = G(0);
     const dubIn = G(1);
-    const dubDelayA = ctx.createDelay(2.0);
-    const dubDelayB = ctx.createDelay(2.0);
-    dubDelayA.delayTime.value = dubDelaySec;
-    dubDelayB.delayTime.value = dubDelaySec;
+    const dubDelayA = D(2.0, dubDelaySec);
+    const dubDelayB = D(2.0, dubDelaySec);
     const dubTapGainA = G(1);
     const dubTapGainB = G(0);
     const dubSum = G(1);
     const dubHP = F('highpass', 180, 0.55);
     const dubLP = F('lowpass', 3200, 0.5);
-    const dubSat = ctx.createWaveShaper();
-    dubSat.curve = makeTapeSatCurve(1.55);
-    dubSat.oversample = '2x';
+    const dubSat = W(makeTapeSatCurve(1.55), '2x');
     const dubFbGain = G(0.35);
-    const dubPan = ctx.createStereoPanner();
-    dubPan.pan.value = -0.25;
+    const dubPan = P(-0.25);
     const dubReturn = G(0.82);
     const dubToReverb = G(0.24);
 
@@ -276,7 +331,7 @@
     dubHP.connect(dubLP);
     dubLP.connect(dubSat);
     dubSat.connect(dubFbGain);
-    dubFbGain.connect(dubIn);
+    if (hasDelay) dubFbGain.connect(dubIn);
     dubLP.connect(dubPan);
     dubPan.connect(dubReturn);
     dubReturn.connect(output);
@@ -289,15 +344,15 @@
     const aureliaShelf = F('highshelf', 3800, 0.7, 0);
     const aureliaAir = F('peaking', 7800, 1.2, 0);
     const aureliaExciterHP = F('highpass', 2400, 0.6);
-    const aureliaExciter = ctx.createWaveShaper();
-    aureliaExciter.curve = makeTanhCurve(1.45, true);
-    aureliaExciter.oversample = '2x';
+    const aureliaExciter = W(makeTanhCurve(1.45, true), '2x');
     const aureliaWetGain = G(0);
     const aureliaShimmerSend = G(0);
     const shimmerHP = F('highpass', 1200, 0.6);
-    const shimmerConvolver = ctx.createConvolver();
+    const shimmerConvolver = C();
     shimmerConvolver.normalize = true;
-    shimmerConvolver.buffer = makeReverbIR(ctx, 3.2, 137, true);
+    if (typeof ctx.createConvolver === 'function') {
+      shimmerConvolver.buffer = makeReverbIR(ctx, 3.2, 137, true);
+    }
     const shimmerReturn = G(0.9);
     freezeHP.connect(aureliaShelf);
     aureliaShelf.connect(aureliaAir);
@@ -315,9 +370,7 @@
     const coronaWarmLow = F('lowshelf', 115, 0.75, 0);
     const coronaSubRes = F('peaking', 92, 1.8, 0);
     const coronaDriveGain = G(1.0);
-    const coronaSat = ctx.createWaveShaper();
-    coronaSat.curve = makeTanhCurve(2.2, true);
-    coronaSat.oversample = '2x';
+    const coronaSat = W(makeTanhCurve(2.2, true), '2x');
     const coronaToneLP = F('lowpass', 5200, 0.65);
     const coronaWetGain = G(0);
     freezeHP.connect(coronaWarmLow);
@@ -331,9 +384,7 @@
     // 2: Specimen — Tight transient framing + subtle crisp bit-grain clarity
     const specimenFrameHP = F('highpass', 150, 0.85);
     const specimenPresence = F('peaking', 3200, 1.5, 0);
-    const specimenGrainShaper = ctx.createWaveShaper();
-    specimenGrainShaper.curve = makeGrainCurve(22);
-    specimenGrainShaper.oversample = 'none';
+    const specimenGrainShaper = W(makeGrainCurve(22), 'none');
     const specimenGrainLP = F('lowpass', 8800, 0.65);
     const specimenWetGain = G(0);
     freezeHP.connect(specimenFrameHP);
@@ -354,29 +405,27 @@
     alarmDubThrowSend.connect(dubIn);
 
     // 4: Chrysaora — Wide stereo detuned chorus/phaser + electric high-frequency sparkle
-    const chorusDelayL = ctx.createDelay(0.1);
-    const chorusDelayR = ctx.createDelay(0.1);
-    chorusDelayL.delayTime.value = 0.011;
-    chorusDelayR.delayTime.value = 0.017;
-    const chorusLfoL = ctx.createOscillator();
-    const chorusLfoR = ctx.createOscillator();
-    chorusLfoL.type = 'sine';
-    chorusLfoR.type = 'triangle';
-    chorusLfoL.frequency.value = 0.65;
-    chorusLfoR.frequency.value = 0.83;
+    const chorusDelayL = D(0.1, 0.011);
+    const chorusDelayR = D(0.1, 0.017);
     const chorusDepthL = G(0.0022);
     const chorusDepthR = G(0.0028);
-    chorusLfoL.connect(chorusDepthL);
-    chorusDepthL.connect(chorusDelayL.delayTime);
-    chorusLfoR.connect(chorusDepthR);
-    chorusDepthR.connect(chorusDelayR.delayTime);
-    chorusLfoL.start();
-    chorusLfoR.start();
+    if (hasDelay && hasOsc) {
+      const chorusLfoL = ctx.createOscillator();
+      const chorusLfoR = ctx.createOscillator();
+      chorusLfoL.type = 'sine';
+      chorusLfoR.type = 'triangle';
+      chorusLfoL.frequency.value = 0.65;
+      chorusLfoR.frequency.value = 0.83;
+      chorusLfoL.connect(chorusDepthL);
+      chorusDepthL.connect(chorusDelayL.delayTime);
+      chorusLfoR.connect(chorusDepthR);
+      chorusDepthR.connect(chorusDelayR.delayTime);
+      chorusLfoL.start();
+      chorusLfoR.start();
+    }
 
-    const chorusPanL = ctx.createStereoPanner();
-    const chorusPanR = ctx.createStereoPanner();
-    chorusPanL.pan.value = -0.65;
-    chorusPanR.pan.value = 0.65;
+    const chorusPanL = P(-0.65);
+    const chorusPanR = P(0.65);
     const chrysaoraPhaser = F('allpass', 1500, 1.8);
     const chrysaoraSparkle = F('highshelf', 6200, 0.7, 0);
     const chrysaoraWetGain = G(0);
@@ -393,15 +442,16 @@
 
     // 5: Phyllorhiza — Metallic comb/flanger coloration + deep room ambience
     const combIn = G(1);
-    const combDelay = ctx.createDelay(0.08);
-    combDelay.delayTime.value = 0.011;
-    const combLfo = ctx.createOscillator();
-    combLfo.type = 'sine';
-    combLfo.frequency.value = 0.28;
+    const combDelay = D(0.08, 0.011);
     const combLfoDepth = G(0.0025);
-    combLfo.connect(combLfoDepth);
-    combLfoDepth.connect(combDelay.delayTime);
-    combLfo.start();
+    if (hasDelay && hasOsc) {
+      const combLfo = ctx.createOscillator();
+      combLfo.type = 'sine';
+      combLfo.frequency.value = 0.28;
+      combLfo.connect(combLfoDepth);
+      combLfoDepth.connect(combDelay.delayTime);
+      combLfo.start();
+    }
     const combDampLP = F('lowpass', 4200, 0.6);
     const combFbGain = G(0);
     const combWetGain = G(0);
@@ -410,12 +460,14 @@
     combIn.connect(combDelay);
     combDelay.connect(combDampLP);
     combDampLP.connect(combFbGain);
-    combFbGain.connect(combIn);
+    if (hasDelay) combFbGain.connect(combIn);
     combDampLP.connect(combWetGain);
     combWetGain.connect(output);
 
     let species = clamp((o.species || 0) | 0, 0, SPECIES.length - 1);
     let lastFreezeAmt = 0;
+    let tailsDamped = false;
+    const TAIL_DAMP_TAU = 0.035;
     const baselines = { filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 };
     const offsets = { filter: 0, reverb: 0, species: 0, spread: 0, freeze: 0 };
 
@@ -475,7 +527,8 @@
 
       // 0: Aurelia
       smoothTo(aureliaWetGain.gain, 0.52 * wAurelia, at, SPECIES_XFADE_TAU);
-      smoothTo(aureliaShimmerSend.gain, 0.64 * wAurelia, at, SPECIES_XFADE_TAU);
+      smoothTo(aureliaShimmerSend.gain, tailsDamped ? 0 : 0.64 * wAurelia, at, tailsDamped ? TAIL_DAMP_TAU : SPECIES_XFADE_TAU);
+      smoothTo(shimmerReturn.gain, tailsDamped ? 0 : 0.9, at, tailsDamped ? TAIL_DAMP_TAU : PARAM_TAU);
       smoothTo(aureliaShelf.gain, (3.5 + 7.5 * brightNorm) * wAurelia, at, PARAM_TAU);
       smoothTo(aureliaAir.gain, (2.0 + 5.5 * brightNorm) * wAurelia, at, PARAM_TAU);
 
@@ -494,7 +547,7 @@
 
       // 3: Alarm
       smoothTo(alarmWetGain.gain, 0.76 * wAlarm, at, SPECIES_XFADE_TAU);
-      smoothTo(alarmDubThrowSend.gain, 0.72 * wAlarm, at, SPECIES_XFADE_TAU);
+      smoothTo(alarmDubThrowSend.gain, tailsDamped ? 0 : 0.72 * wAlarm, at, tailsDamped ? TAIL_DAMP_TAU : SPECIES_XFADE_TAU);
       const alarmHz = 420 * Math.pow(3600 / 420, brightNorm);
       smoothTo(alarmBandpass.frequency, alarmHz, at, PARAM_TAU);
       smoothTo(alarmBandpass.Q, 2.2 + 6.8 * wAlarm, at, PARAM_TAU);
@@ -514,18 +567,20 @@
       const combMs = 0.0065 + 0.011 * (1 - brightNorm);
       smoothTo(combDelay.delayTime, combMs, at, PARAM_TAU);
       smoothTo(combLfoDepth.gain, 0.0008 + 0.0032 * wPhyllo, at, PARAM_TAU);
-      const combFb = clampFeedback(wPhyllo > 0.001 ? 0.25 + 0.56 * wPhyllo : 0, MAX_COMB_FEEDBACK);
-      smoothTo(combFbGain.gain, combFb, at, PARAM_TAU);
+      const combFb = tailsDamped ? 0 : clampFeedback(wPhyllo > 0.001 ? 0.25 + 0.56 * wPhyllo : 0, MAX_COMB_FEEDBACK);
+      smoothTo(combFbGain.gain, combFb, at, tailsDamped ? TAIL_DAMP_TAU : PARAM_TAU);
 
       // 5. Parallel Reverb & Beat-Synced Dub Delay Bus (augmented cleanly by Freeze / Wash)
       const extraReverb = 0.46 * wPhyllo + 0.14 * wAurelia;
       const extraDub = 0.38 * wCorona + 0.52 * wAlarm;
-      const revTarget = clamp(eff.reverb * 0.85 + extraReverb + 0.62 * freezeAmt, 0, 1);
-      const dubTarget = clamp(eff.reverb * 0.58 + extraDub + 0.56 * freezeAmt, 0, 1);
+      const revTarget = tailsDamped ? 0 : clamp(eff.reverb * 0.85 + extraReverb + 0.62 * freezeAmt, 0, 1);
+      const dubTarget = tailsDamped ? 0 : clamp(eff.reverb * 0.58 + extraDub + 0.56 * freezeAmt, 0, 1);
 
-      const sendTau = releasingFreeze ? 0.055 : (freezeAmt > 0.01 ? 0.065 : PARAM_TAU);
+      const sendTau = tailsDamped ? TAIL_DAMP_TAU : (releasingFreeze ? 0.055 : (freezeAmt > 0.01 ? 0.065 : PARAM_TAU));
       smoothTo(reverbSend.gain, revTarget, at, sendTau);
       smoothTo(dubSend.gain, dubTarget, at, sendTau);
+      smoothTo(reverbReturn.gain, tailsDamped ? 0 : 0.88, at, tailsDamped ? TAIL_DAMP_TAU : PARAM_TAU);
+      smoothTo(dubReturn.gain, tailsDamped ? 0 : 0.82, at, tailsDamped ? TAIL_DAMP_TAU : PARAM_TAU);
       smoothTo(dubPan.pan, -(0.25 + 0.55 * eff.spread), at, PARAM_TAU);
       smoothTo(reverbToneLP.frequency, prof.reverbLpHz, at, SPECIES_XFADE_TAU);
       smoothTo(dubLP.frequency, prof.dubLpHz, at, SPECIES_XFADE_TAU);
@@ -533,8 +588,8 @@
       const baseFb = (eff.reverb > 0.005 || extraDub > 0.005)
         ? prof.dubFbBias + 0.24 * eff.reverb + 0.14 * wAlarm
         : 0.28;
-      const dubFbRaw = baseFb + 0.56 * freezeAmt;
-      const fbTau = releasingFreeze ? 0.14 : (freezeAmt > 0.01 ? 0.08 : PARAM_TAU);
+      const dubFbRaw = tailsDamped ? 0 : baseFb + 0.56 * freezeAmt;
+      const fbTau = tailsDamped ? TAIL_DAMP_TAU : (releasingFreeze ? 0.14 : (freezeAmt > 0.01 ? 0.08 : PARAM_TAU));
       smoothTo(dubFbGain.gain, clampFeedback(dubFbRaw, MAX_FEEDBACK), at, fbTau);
     }
 
@@ -580,6 +635,16 @@
       baselines.freeze = val;
       applyAll(applyOpts);
       return getState();
+    }
+
+    function setTailsDamped(damped, applyOpts) {
+      const next = !!damped;
+      if (next === tailsDamped && !(applyOpts && applyOpts.force)) {
+        return tailsDamped;
+      }
+      tailsDamped = next;
+      applyAll(applyOpts);
+      return tailsDamped;
     }
 
     function setBpm(nextBpm) {
@@ -655,6 +720,7 @@
         speciesName: SPECIES[species],
         bpm,
         dubDelaySec,
+        tailsDamped,
         baselines: Object.assign({}, baselines),
         offsets: Object.assign({}, offsets),
         effective: eff,
@@ -755,11 +821,13 @@
       setBaselines,
       setGestureOffsets,
       setFreeze,
+      setTailsDamped,
       setBpm,
       getState,
       get species() { return species; },
       get speciesName() { return SPECIES[species]; },
       get bpm() { return bpm; },
+      get tailsDamped() { return tailsDamped; },
     };
   }
 

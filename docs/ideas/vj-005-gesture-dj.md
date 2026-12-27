@@ -1,6 +1,6 @@
 # VJ-005 / Dual-Deck Gesture DJ — Concept & Architecture Seed
 
-> **Status:** Concept note (explicitly out of scope for `vj-003-scyphozoa` per [ADR-0002](../adr/0002-implicit-fusion-over-control-knobs.md); planned as a standalone study under `vj-005-*`).
+> **Status:** Superseded by the formal specification in [docs/specs/vj-005-gesture-dj.md](../specs/vj-005-gesture-dj.md) and [GitHub Issue #10](https://github.com/Sh4nglj/signal-studies/issues/10). Retained as historical concept context (explicitly out of scope for `vj-003-scyphozoa` per [ADR-0002](../adr/0002-implicit-fusion-over-control-knobs.md)).
 
 ## 1. Core Concept
 

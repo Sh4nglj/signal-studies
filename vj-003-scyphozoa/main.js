@@ -67,13 +67,13 @@ function boot() {
       if (speciesOnly) {
         wait = null; now.body = goal.body;
         morph.start(prevSp, nextSp, { dur: 1.25 + .55 * deep });
-        mark();
+        control(); mark();
       } else {
         E.turn(); turn = Object.assign(wait, { at: Math.max(wait.at, t - dt), soft: clamp(deep * 1.3, 0, 1), u: 0, since: T }); wait = null;
         now.look = goal.look; now.body = goal.body; half = 2; pulses = []; lastSqueeze = -9; growT = 0; ink = 0;
         if (!nextMetal && !LOOK[goal.look].trace && prevSp !== nextSp && !calm) morph.start(prevSp, nextSp, { dur: 1.25 + .55 * deep });
         else morph.snap(nextSp);
-        mark();
+        control(); mark();
       }
     }
     if (turn) { turn.u = turn.audio && run && !ext.from ? Math.max(turn.u, (heard() - turn.at) / turn.beat) : turn.u + dt / turn.beat; if (T - turn.since > 4 || turn.u > 1 && 1 + (turn.u - 1) * 2.1 > Math.hypot(E.half[0], E.half[1]) * 1.25 + .1) turn = null; }
@@ -92,7 +92,7 @@ function boot() {
   }
   const awake = () => { if (ctx && live && !document.hidden && ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => { }); };
   function sound() {
-    session('playback'); if (ctx) return ctx.resume(); ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); S = Sound.make(ctx, { volume: 0 }); S.auto = true; S.mode = S.want = LOOK[now.look].sound; S.start(ctx.currentTime + .25); control(); S.volume(.9);
+    session('playback'); if (ctx) return ctx.resume(); ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); S = Sound.make(ctx, { volume: 0 }); S.auto = true; S.mode = S.want = LOOK[now.look].sound; S.setSpecies(LOOK[now.look].trace ? 2 : now.body); S.start(ctx.currentTime + .25); control(); S.volume(.9);
     setInterval(() => { if (!run || ext.from) return; S.late(); S.run(ctx.currentTime + (document.hidden ? 1.3 : .12 + Math.min(.25, lag * 1.6))); if (document.hidden) S.prune(ctx.currentTime - .15); }, 25); ctx.onstatechange = awake; return ctx.resume();
   }
   function control() {
@@ -101,7 +101,7 @@ function boot() {
     tr.syncAuto(S, { run, quant, alone: ride.away > 15 && !shut, playOn: play.on });
     if (quant) S.sink = shut ? 1 : 0;
     const kp = ride.panel;
-    S.set({ force: play.force, colour: play.colour, level: play.level * (run ? 1 : 0), turn: play.tilt, apart: play.apart, echo: kp.echo, filter: clamp(.62 - kp.blur * .66, 0, 1), hiss: kp.grain * off, crush: clamp(kp.ascii * 1.5 - .80, 0, 1), cut: black || !run ? 1 : 0 });
+    S.set({ species: LOOK[now.look].trace ? 2 : now.body, force: play.force, colour: play.colour, level: play.level * (run ? 1 : 0), turn: play.tilt, apart: play.apart, pan: ride.pan, y: ride.y, prox: ride.prox, echo: kp.echo, filter: clamp(.62 - kp.blur * .66, 0, 1), hiss: kp.grain * off, crush: clamp(kp.ascii * 1.5 - .80, 0, 1), cut: black || !run ? 1 : 0 });
   }
   function events() {
     if (!S) return;
@@ -130,7 +130,7 @@ function boot() {
   async function line() {
     if (ext.from === 'line') { inside(); return; }
     session('play-and-record');
-    try { const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); begin(); inside(); session('play-and-record'); outside('line'); ext.stream = s; ext.node = ctx.createMediaStreamSource(s); ext.node.connect(ext.an); say('Listening'); } catch (e) { say(e && e.name === 'NotFoundError' ? 'No microphone or interface found' : 'No audio input available here'); session('playback'); }
+    try { const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }); begin(); inside(); session('play-and-record'); outside('line'); ext.stream = s; ext.node = ctx.createMediaStreamSource(s); ext.node.connect(ext.an); ext.node.connect(S.input); say('Listening'); } catch (e) { say(e && e.name === 'NotFoundError' ? 'No microphone or interface found' : 'No audio input available here'); session('playback'); }
   }
 
   /* ---- camera ---- */
@@ -142,15 +142,25 @@ function boot() {
   }
 
   /* ---- values: hands when there are any, sliders otherwise ---- */
-  let reading = null;
+  let reading = null, flicks = 0;
   const swapped = () => { if (ride.turns === turns) return; turns = ride.turns; if (live && run) { control(); another(); } };
+  const flicked = () => {
+    if (ride.flicks === flicks) return;
+    flicks = ride.flicks;
+    if (!live || !run || black) return;
+    const v = clamp(ride.flick || .65, .35, 1);
+    if (S && !muted) S.flick(v * .9, ride.pan);
+    boltAt = T; boltA = Math.atan2(.5 - ride.y, ride.x - .5); boltSeen = 0;
+    env.burst = Math.max(env.burst, .35 * v);
+    if (!LOOK[now.look].trace && LOOK[now.look].name !== 'metal') E.body.strike(boltA, 2 + (v * 4 | 0), .022 + .02 * Math.max(0, -play.colour));
+  };
   function values(dt) {
     if (S && quant) sea = S.where(ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0)); else sea = { z: 0, hov: 0, wait: 0 };
     deep += (sea.z - deep) * (1 - Math.exp(-dt / (sea.z < deep ? .15 : .30))); hover += (sea.hov - hover) * (1 - Math.exp(-dt / .4)); if (deep < .001) deep = 0;
     hands.step(dt); reading = hands.state === 'on' ? hands.play() : null;
     ride.step(dt, hands.state === 'on' ? hands.list : [], hands, knob, { quant });
     play.on = ride.on ? 1 : 0; shut = quant && run && (ride.shut || pressed);
-    swapped();
+    swapped(); flicked();
     play.force = ride.force; play.colour = ride.colour; play.level = quant ? 1 : ride.level; play.apart = ride.apart; play.tilt = ride.tilt;
   }
 
@@ -304,8 +314,8 @@ function boot() {
     const on = hands.state === 'on'; $('#cam').setAttribute('aria-pressed', on); $('#cam').textContent = opening ? 'Opening' : 'Camera'; $('#watch').hidden = !on; $('#watch').setAttribute('aria-pressed', !mon.hidden); $('#side').hidden = !on || mon.hidden; $('#auto').setAttribute('aria-pressed', tr.auto); $('#line').setAttribute('aria-pressed', ext.from === 'line'); $('#song').setAttribute('aria-pressed', ext.from === 'file'); $('#mute').setAttribute('aria-pressed', muted); $('#quant').setAttribute('aria-pressed', quant); sinkEl.disabled = !quant; $('#stage').classList.toggle('pos', !now.neg);
   }
   const own = () => { tr.setAuto(false); };
-  function setLook(i) { goal.look = i; if (now.look === i) return; now.look = i; half = 2; morph.snap(LOOK[i].trace ? 2 : now.body); if (S) S.mode = S.want = LOOK[i].sound; env.burst = Math.max(env.burst, .75); growT = 0; mark(); }
-  function setBody(i) { goal.body = i; if (now.body === i) return; now.body = i; half = 2; morph.snap(LOOK[now.look].trace ? 2 : i); pulses = []; lastSqueeze = -9; env.burst = Math.max(env.burst, .6); mark(); }
+  function setLook(i) { goal.look = i; if (now.look === i) return; now.look = i; half = 2; morph.snap(LOOK[i].trace ? 2 : now.body); if (S) S.mode = S.want = LOOK[i].sound; env.burst = Math.max(env.burst, .75); growT = 0; control(); mark(); }
+  function setBody(i) { goal.body = i; if (now.body === i) return; now.body = i; half = 2; morph.snap(LOOK[now.look].trace ? 2 : i); pulses = []; lastSqueeze = -9; env.burst = Math.max(env.burst, .6); control(); mark(); }
   function setTone(i) { now.neg = i; env.burst = Math.max(env.burst, .6); mark(); }
   function begin() { if (!live) { live = true; $('#gate').hidden = true; $('#stage').classList.remove('wait'); panelEl.hidden = false; run = true; wake(); } sound(); mark(); }
   const quiet = on => { muted = on; if (S) S.volume(on ? 0 : .9); mark(); };

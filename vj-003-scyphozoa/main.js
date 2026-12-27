@@ -25,7 +25,7 @@ function boot() {
 
   const now = { look: 0, body: 0, neg: 1 }, knob = { force: .5, colour: 0, echo: .5, blur: .18, grain: .5, ascii: .30, glitch: .5 }, play = { force: .5, colour: 0, level: 1, apart: 0, tilt: 0, on: 0 };
   const v = { surf: 0, rays: 0, rings: 0, dots: 0, web: 0, limbs: 0, veil: 0, water: 0, piv: 0, trace: 0, flesh: 0, alarm: 0, dim: 1, sq: .7, lag: .5, tail: .6, trail: .3, glow: .3, gloss: .2, flow: .4, lay: 1, twist: 0, dark: 0, calm: 0 };
-  const env = { kick: 0, tick: 0, hum: 0, chord: 0, hat: 0, burst: 0 }, lamps = new Float32Array(64), panel = new Float32Array(64).fill(.85); let quant = true, pressed = false, shut = false, sea = { z: 0, hov: 0, wait: 0 }, deep = 0, hover = 0, slowly = 0, T = 0, run = true, live = false, auto = true, slot = 0, slotT = 0, pulses = [], drops = [], ring = [0, 0, 0, 0], held = false, black = false, growT = 0, breath = 1.2, lastSqueeze = -9, half = 0, boltAt = -9, boltA = 0, boltSeen = -1, tilt = [0, 0], tiltTo = [0, 0], shown = null;
+  const env = { kick: 0, tick: 0, hum: 0, chord: 0, hat: 0, burst: 0 }, lamps = new Float32Array(64), panel = new Float32Array(64).fill(.85), tr = Sound.transport(); let quant = true, pressed = false, shut = false, sea = { z: 0, hov: 0, wait: 0 }, deep = 0, hover = 0, slowly = 0, T = 0, run = true, live = false, slot = 0, slotT = 0, pulses = [], drops = [], ring = [0, 0, 0, 0], held = false, black = false, growT = 0, breath = 1.2, lastSqueeze = -9, half = 0, boltAt = -9, boltA = 0, boltSeen = -1, tilt = [0, 0], tiltTo = [0, 0], shown = null;
 
   /* ---- one contraction. It starts at one point, runs both ways round the rim, and the body answers again only once it is round ---- */
   const beat = q => { if (q <= 0) return 0; if (q < .20) { const x = q / .20; return x * x * (3 - 2 * x); } if (q < .52) { const x = (q - .20) / .32; return 1 - x * x * (3 - 2 * x); } return 0; };
@@ -57,7 +57,7 @@ function boot() {
   const ringOut = () => { const u = turn.u, f = (a, b, x) => { x = clamp((x - a) / (b - a), 0, 1); return x * x * (3 - 2 * x); }; return [u < 1 ? 1 - Math.pow(1 - Math.max(0, u), 1.9) : 1 + (u - 1) * 2.1, 1 - f(.30, 1.25, u), Math.max(turn.soft, f(0, .55, u)), .95 * f(0, .10, u) * (u < 1 ? 1 : Math.exp(-(u - 1) * 8))]; };
 
   /* ---- sound ---- */
-  let ctx = null, S = null, muted = false, lag = .016, form = true; const lanes = { kick: 1, hum: 1, tick: 1, chord: 1 }, ext = { from: '', an: null, bins: null, max: [.05, .05, .05], prev: 0, avg: 0, hit: 0, beat: .47, hi: 0, player: null, node: null, stream: null };
+  let ctx = null, S = null, muted = false, lag = .016; const lanes = tr.lanes, ext = { from: '', an: null, bins: null, onset: Sound.onset(), hit: -9, beat: .47, player: null, node: null, stream: null };
   /* On an iPhone, Web Audio obeys the silent switch and a camera prompt can interrupt it. Asking for a playback session
      gets past the switch; before iOS 17 a silent media element does the same. Anything that wakes the page wakes the sound. */
   const ios = /iP(hone|ad|od)/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1; let hush = null;
@@ -69,17 +69,20 @@ function boot() {
   const awake = () => { if (ctx && live && !document.hidden && ctx.state !== 'running' && ctx.state !== 'closed') ctx.resume().catch(() => { }); };
   function sound() {
     session('playback'); if (ctx) return ctx.resume(); ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' }); S = Sound.make(ctx, { volume: 0 }); S.auto = true; S.mode = S.want = LOOK[now.look].sound; S.start(ctx.currentTime + .25); control(); S.volume(.9);
-    setInterval(() => { if (!run || ext.from) return; S.late(); S.run(ctx.currentTime + (document.hidden ? 1.3 : .12 + Math.min(.25, lag * 1.6))); }, 25); ctx.onstatechange = awake; return ctx.resume();
+    setInterval(() => { if (!run || ext.from) return; S.late(); S.run(ctx.currentTime + (document.hidden ? 1.3 : .12 + Math.min(.25, lag * 1.6))); if (document.hidden) S.prune(ctx.currentTime - .15); }, 25); ctx.onstatechange = awake; return ctx.resume();
   }
   function control() {
     if (!S) return; const off = ext.from ? 0 : 1; for (const n in lanes) S.lanes[n] = lanes[n] * off; S.free = !!ext.from; S.quant = quant;
-    if (quant) { if (document.hidden) pressed = shut = false; const alone = ride.away > 15 && !shut; if (alone && !S.auto) S.bar = 32 + (S.bar + 1) % 4; S.auto = form && alone; S.sink = shut ? 1 : 0; } else S.auto = form && !play.on;
+    if (quant && document.hidden) pressed = shut = false;
+    tr.syncAuto(S, { run, quant, alone: ride.away > 15 && !shut, playOn: play.on });
+    if (quant) S.sink = shut ? 1 : 0;
     S.set({ force: play.force, colour: play.colour, level: play.level * (run ? 1 : 0), turn: play.tilt, apart: play.apart, echo: knob.echo, filter: clamp(.62 - knob.blur * .66, 0, 1), hiss: knob.grain * off, crush: clamp(knob.ascii * 1.5 - .80, 0, 1), cut: black || !run ? 1 : 0 });
   }
   function events() {
-    if (!S) return; const t = ctx.currentTime - (ctx.outputLatency || ctx.baseLatency || 0), q = S.events; q.sort((a, b) => a.t - b.t); let i = 0;
-    while (i < q.length && q[i].t <= t) { const e = q[i++]; if (e.type === 'kick') kick(e.v, e.n); else if (e.type === 'tick') tick(e.seg, e.v); else if (e.type === 'hum') env.hum = Math.max(env.hum, e.v); else if (e.type === 'hat') env.hat = Math.max(env.hat, e.v); else if (e.type === 'chord') { env.chord = e.v; if (play.level > .2) squeeze(.45 + .4 * play.force); } }
-    q.splice(0, i);
+    if (!S) return;
+    for (const e of S.drain(heard(), .15)) {
+      if (e.type === 'kick') kick(e.v, e.n); else if (e.type === 'tick') tick(e.seg, e.v); else if (e.type === 'hum') env.hum = Math.max(env.hum, e.v); else if (e.type === 'hat') env.hat = Math.max(env.hat, e.v); else if (e.type === 'chord') { env.chord = e.v; if (play.level > .2) squeeze(.45 + .4 * play.force); }
+    }
   }
   function kick(x) { env.kick = Math.max(env.kick, x * (.45 + .55 * play.force)); ring = [gel.cx, gel.cy, .06, .0045 * (.4 + play.force) * x]; if (play.force > .30) squeeze((.30 + .65 * play.force) * mix(1, .6, deep)); }
   function tick(seg, x) {
@@ -87,12 +90,13 @@ function boot() {
     for (let i = 0; i < 9; i++) panel[(seg * 7 + i * 5 + (Math.random() * 64 | 0)) % 64] = Math.random() < .5 ? 0 : 1.25; if (x > .80 && play.force > .45 && T - boltAt > .5) { boltAt = T; boltA = a; boltSeen = -1; }
   }
   /* music from outside: only its attacks are used */
-  function listen() {
-    if (!ext.from || !ext.an) return; ext.an.getByteFrequencyData(ext.bins); const hz = ctx.sampleRate / ext.an.fftSize, band = (a, b) => { let s = 0; const i0 = Math.max(1, a / hz | 0), i1 = b / hz | 0; for (let i = i0; i <= i1; i++) s += ext.bins[i] * ext.bins[i]; return Math.sqrt(s / (i1 - i0 + 1)) / 255; };
-    const e = [band(35, 125), band(250, 2200), band(4500, 12000)].map((x, i) => { ext.max[i] = Math.max(ext.max[i] * .9993, x, .05); return x / ext.max[i]; }), flux = Math.max(0, e[0] - ext.prev), up = Math.max(0, e[2] - ext.hi); ext.prev = e[0]; ext.hi = e[2]; ext.avg = mix(ext.avg, flux, .05); env.hum = Math.max(env.hum, e[1] * .8);
-    if (flux > .10 + ext.avg * 2.6 && e[0] > .45 && T - ext.hit > .16) { const g = T - ext.hit; if (g > .33 && g < .75) ext.beat = mix(ext.beat, g, .35); ext.hit = T; kick(e[0]); } if (up > .22) tick(Math.random() * 19 | 0, clamp(e[2], .3, 1));
+  function listen(dt) {
+    if (!ext.from || !ext.an) return; ext.an.getByteFrequencyData(ext.bins);
+    const r = ext.onset.step(ext.bins, ctx.sampleRate, ext.an.fftSize, dt, T);
+    ext.beat = r.beat; ext.hit = r.hit; env.hum = Math.max(env.hum, r.hum);
+    if (r.kick > 0) kick(r.kick); if (r.tick > 0) tick(Math.random() * 19 | 0, r.tick);
   }
-  function outside(from) { if (!ext.an) { ext.an = ctx.createAnalyser(); ext.an.fftSize = 2048; ext.an.smoothingTimeConstant = .25; ext.bins = new Uint8Array(ext.an.frequencyBinCount); } ext.from = from; ext.max = [.05, .05, .05]; S.events.length = 0; mark(); }
+  function outside(from) { if (!ext.an) { ext.an = ctx.createAnalyser(); ext.an.fftSize = 2048; ext.an.smoothingTimeConstant = .25; ext.bins = new Uint8Array(ext.an.frequencyBinCount); } ext.from = from; ext.onset.reset(); S.events.length = 0; mark(); }
   function inside() { if (ext.player) ext.player.pause(); if (ext.stream) { ext.stream.getTracks().forEach(t => t.stop()); ext.node.disconnect(); ext.stream = null; session('playback'); } ext.from = ''; if (S) S.start(ctx.currentTime + .1); mark(); }
   function load(file) {
     if (!file || !/^audio|^video/.test(file.type) && !/\.(mp3|wav|flac|m4a|aac|ogg)$/i.test(file.name)) { say('That is not an audio file'); return; } begin(); if (ext.stream) inside();
@@ -134,20 +138,20 @@ function boot() {
   const lesson = Lesson.make($('#stage'), { calm, next: i => { if (i < 5) squeeze(.8, undefined, true); }, end: () => { $('#stage').classList.remove('learn'); mark(); wake(); } });
   const watched = dt => ({ dt, beat: S && run && !ext.from && ctx.state === 'running' ? S.beat(heard()) : T * 2.14, rate: S ? 1 / (4 * S.sixteenth) : 2.14, hands: hands.state === 'on' ? hands.list.filter(h => h.age > .25) : [], shut: ride.shut, armed: ride.armed, turns: ride.turns, deep, aspect: hands.aspect, colour: now.neg ? '#0b0b0b' : '#ededed' });
   function teach(dt) { if (hands.state !== 'on') { lesson.stop(); return; } lesson.step(watched(dt)); }
-  async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; if (!run) { run = true; control(); if (S && !ext.from) S.start(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
+  async function learn() { begin(); if (hands.state !== 'on' && !await camera()) return; if (!run) { run = true; control(); if (S && !ext.from) S.resume(ctx.currentTime + .05); } if (ext.from) inside(); if (!quant) wire(); if (mon.hidden) watch(); $('#say').classList.remove('on'); $('#stage').classList.add('learn'); lesson.start(watched(0)); }
 
   /* ---- one frame ---- */
   function frame(dt) {
-    T += dt; drops = []; ring = [0, 0, 0, 0]; values(dt); events(); listen(); turning(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
+    T += dt; drops = []; ring = [0, 0, 0, 0]; values(dt); events(); listen(dt); turning(dt); if (lesson.on) teach(dt); breath -= dt; if (breath < 0 && !S) { squeeze(.7); breath = 3.4; }
     if (deep > .5 && live) { slowly -= dt; if (slowly < 0) { squeeze(.42); slowly = 3.7; } }
-    if (auto && live && !lesson.on && !play.on && !shut && (!quant || ride.away > 15) && deep < .02) { slotT += dt; if (slotT > SHOW[slot][2]) { slotT = 0; slot = (slot + 1) % SHOW.length; go(SHOW[slot][0], SHOW[slot][1], 16); } }
+    if (tr.auto && live && !lesson.on && !play.on && !shut && (!quant || ride.away > 15) && deep < .02) { slotT += dt; if (slotT > SHOW[slot][2]) { slotT = 0; slot = (slot + 1) % SHOW.length; go(SHOW[slot][0], SHOW[slot][1], 16); } }
     const B = BODY[now.body], L = LOOK[now.look], d = (e, s) => Math.exp(-dt / s) * e, k = 1 - Math.exp(-dt / .14), heavy = Math.max(0, -play.colour), crisp = Math.max(0, play.colour), F = play.force, lv = play.level, metal = L.name === 'metal', D = deep * (1 - hover), H = deep * hover;
     env.kick = d(env.kick, .085); env.tick = d(env.tick, .045); env.hum = d(env.hum, .06); env.hat = d(env.hat, .035); env.chord = d(env.chord, .28); env.burst = held ? 1.43 : d(env.burst, .16);
     const tg = { surf: L.surf || 0, rays: L.rays || 0, rings: L.rings || 0, dots: L.dots || 0, web: L.web || 0, limbs: L.limbs || 0, veil: (L.veil || 0) * (B.veil || 0), water: L.name === 'film' ? B.water || 0 : 0, piv: L.piv || 0, trace: L.trace || 0, flesh: B.flesh || 0, alarm: B.alarm || 0, dim: B.dim || 1, sq: B.sq, lag: B.lag, tail: B.tail, trail: B.trail, glow: B.glow, gloss: B.gloss, flow: B.flow };
     for (const n in tg) v[n] = mix(v[n], tg[n], half > 0 ? 1 : k); half = Math.max(0, half - 1); if (L.lay !== undefined) v.lay = v.dots < .05 ? L.lay : clamp(v.lay + Math.sign(L.lay - v.lay) * dt / .9, Math.min(v.lay, L.lay), Math.max(v.lay, L.lay)); v.dark = mix(v.dark, black ? 1 : 0, 1 - Math.exp(-dt / .03)); for (let i = 0; i < 2; i++) tilt[i] = mix(tilt[i], tiltTo[i], 1 - Math.exp(-dt / .22));
     pulses = pulses.filter(p => T - p.t < 9); const P = new Float32Array(E.body.NP * 4); pulses.forEach((p, i) => { P[i * 4] = T - p.t; P[i * 4 + 1] = p.a; P[i * 4 + 2] = p.k; P[i * 4 + 3] = p.T; });
     growT = L.trace ? growT + dt : 0; const grown = clamp(growT / 6, 0, 1.2), ba = T - boltAt; let bolt = 0, head = 2; if (ba < .4 && !metal && !L.trace) { const n = ba / .045 | 0; if (n !== boltSeen) { boltSeen = n; E.body.strike(boltA, 2 + (F * 4 | 0), .020 + .02 * heavy); } head = ba / .075; bolt = (ba < .10 ? 1.7 : 1.7 * Math.exp(-(ba - .10) / .07) * (.45 + .55 * Math.random())) * (.3 + .7 * F); }
-    const s16 = S ? S.sixteenth : .117, e = clamp((knob.echo * (.75 + .5 * F) + play.apart * .4) * (1 + .55 * deep), 0, 1.2) * mix(.45, 1, lv), warp = quant && S ? S.tap / 3 : 1 + .5 * play.apart, stepN = S ? S.step : Math.floor(T * 8), flick = .74 + .26 * clamp(env.hum * 1.4, 0, 1);
+    const s16 = S ? S.sixteenth : .117, e = clamp((knob.echo * (.75 + .5 * F) + play.apart * .4) * (1 + .55 * deep), 0, 1.2) * mix(.45, 1, lv), warp = tr.stepWarp(dt, quant && !!S, S ? S.tap : 3, play.apart), stepN = S ? S.step : Math.floor(T * 8), flick = .74 + .26 * clamp(env.hum * 1.4, 0, 1);
     shown = {
       dt, t: T, neg: now.neg, dark: v.dark, step: stepN, hard: env.burst, blur: Math.pow(knob.blur, 1.7) * 46 + heavy * 1.6 * lv + 24 * Math.pow(D, 1.6) + 3 * H, grain: (.30 + 1.0 * knob.grain) * (1 + .55 * heavy * F * lv), ascii: (.10 + .85 * knob.ascii) * (1 - .55 * D), big: knob.ascii > .55 ? 1 : 0, dots: clamp(knob.ascii * 4 - 3.1, 0, 1), rough: clamp(heavy * (.18 + .42 * F) * lv * (1 - deep) + clamp(knob.grain * 1.6 - 1.05, 0, 1) * .5, 0, .8),
       tear: calm ? 0 : Math.min(1.62, knob.glitch * 1.5 * lv * (1 - .92 * deep) * (.35 + 1.1 * F) * (.012 + env.kick * .20 + env.tick * .12 + env.hat * .10 * crisp) + env.burst * 1.07 * (.3 + knob.glitch) + (held ? .8 : 0)), layers: [[s16 * 3 * warp, 1.10 + .10 * play.apart, .40 * e], [s16 * 6 * warp, 1.32 + .25 * play.apart, .32 * e], [Math.min(1.9, s16 * 12 * warp), 1.85 + .5 * play.apart, .24 * e]], turn: turn ? ringOut() : null, body: null, metal: null
@@ -172,7 +176,7 @@ function boot() {
   }
   // four marks: the beats of the bar; while the music is under they fill up with depth
   function marks() {
-    const under = deep > .10, f = under ? deep * 4 : S && run && !ext.from ? ((S.beat(ctx.currentTime - (ctx.outputLatency || 0)) % 4) + 4) % 4 : -1, key = (under ? 'd' + f.toFixed(1) : 'b' + Math.floor(f)); if (key === bars) return; bars = key;
+    const under = deep > .10, f = under ? deep * 4 : S && run && !ext.from ? ((S.beat(heard()) % 4) + 4) % 4 : -1, key = (under ? 'd' + f.toFixed(1) : 'b' + Math.floor(f)); if (key === bars) return; bars = key;
     cells.forEach((c, i) => c.style.setProperty('--f', (under ? clamp(f - i, 0, 1) : Math.floor(f) === i ? 1 : 0) * 100 + '%')); sinkEl.style.setProperty('--f', (under ? deep : 0) * 100 + '%');
   }
   function monitor(t) {
@@ -186,9 +190,9 @@ function boot() {
   const panelEl = $('#panel'); let idle = 0; function wake() { if (!live) return; panelEl.classList.remove('off'); clearTimeout(idle); idle = setTimeout(() => { if (!panelEl.querySelector(':focus-visible')) panelEl.classList.add('off'); }, 4200); }
   function mark(opening) {
     $$('[data-look]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.look === goal.look)); $$('[data-body]').forEach(b => { b.setAttribute('aria-pressed', +b.dataset.body === goal.body); b.disabled = LOOK[goal.look].name === 'trace'; }); $$('[data-tone]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.tone === now.neg)); $$('[data-hz]').forEach(b => b.setAttribute('aria-pressed', S ? +b.dataset.hz === S.mains : +b.dataset.hz === 60)); $$('[data-lane]').forEach(b => b.setAttribute('aria-pressed', !!lanes[b.dataset.lane]));
-    const on = hands.state === 'on'; $('#cam').setAttribute('aria-pressed', on); $('#cam').textContent = opening ? 'Opening' : 'Camera'; $('#watch').hidden = !on; $('#watch').setAttribute('aria-pressed', !mon.hidden); $('#side').hidden = !on || mon.hidden; $('#auto').setAttribute('aria-pressed', auto); $('#line').setAttribute('aria-pressed', ext.from === 'line'); $('#song').setAttribute('aria-pressed', ext.from === 'file'); $('#mute').setAttribute('aria-pressed', muted); $('#quant').setAttribute('aria-pressed', quant); sinkEl.disabled = !quant; $('#stage').classList.toggle('pos', !now.neg);
+    const on = hands.state === 'on'; $('#cam').setAttribute('aria-pressed', on); $('#cam').textContent = opening ? 'Opening' : 'Camera'; $('#watch').hidden = !on; $('#watch').setAttribute('aria-pressed', !mon.hidden); $('#side').hidden = !on || mon.hidden; $('#auto').setAttribute('aria-pressed', tr.auto); $('#line').setAttribute('aria-pressed', ext.from === 'line'); $('#song').setAttribute('aria-pressed', ext.from === 'file'); $('#mute').setAttribute('aria-pressed', muted); $('#quant').setAttribute('aria-pressed', quant); sinkEl.disabled = !quant; $('#stage').classList.toggle('pos', !now.neg);
   }
-  const own = () => { auto = false; };
+  const own = () => { tr.setAuto(false); };
   function setLook(i) { goal.look = i; if (now.look === i) return; now.look = i; half = 2; if (S) S.mode = S.want = LOOK[i].sound; env.burst = Math.max(env.burst, .75); growT = 0; mark(); }
   function setBody(i) { goal.body = i; if (now.body === i) return; now.body = i; half = 2; pulses = []; lastSqueeze = -9; env.burst = Math.max(env.burst, .6); mark(); }
   function setTone(i) { now.neg = i; env.burst = Math.max(env.burst, .6); mark(); }
@@ -196,11 +200,11 @@ function boot() {
   const quiet = on => { muted = on; if (S) S.volume(on ? 0 : .9); mark(); };
   function fresh() { const s = 1 + (Math.random() * 9e4 | 0), f = now.body; [0, 2].includes(f) || LOOK[now.look].trace ? [0, 2].forEach(k => E.body.reseed(k, s)) : E.body.reseed(f, s); if (S) S.reseed(s); growT = 0; squeeze(1, undefined, true); env.burst = .8; say('Individual ' + s); }
   $('#go').addEventListener('click', async () => { begin(); await camera(); }); $('#learn').addEventListener('click', learn); $('#again').addEventListener('click', learn);
-  $$('[data-look]').forEach(b => b.addEventListener('click', () => { own(); go(+b.dataset.look, goal.body); mark(); })); $$('[data-body]').forEach(b => b.addEventListener('click', () => { own(); go(goal.look, +b.dataset.body); mark(); })); $$('[data-tone]').forEach(b => b.addEventListener('click', () => setTone(+b.dataset.tone))); $$('[data-lane]').forEach(b => b.addEventListener('click', () => { const n = b.dataset.lane; lanes[n] = lanes[n] ? 0 : 1; form = false; mark(); })); $$('[data-hz]').forEach(b => b.addEventListener('click', () => { if (S && S.mains !== +b.dataset.hz) { S.events.length = 0; S.setMains(+b.dataset.hz); say(b.dataset.hz + ' Hz mains, ' + S.bpm.toFixed(2) + ' bpm'); mark(); } }));
-  const press = on => { if (quant && live) pressed = on; else pressed = false; sinkEl.classList.toggle('down', pressed); }, wire = () => { quant = !quant; press(false); if (S) { S.calm(); S.mode = S.want; } ride.shut = false; say(quant ? 'Quantize on' : 'Quantize off'); mark(); };
+  $$('[data-look]').forEach(b => b.addEventListener('click', () => { own(); go(+b.dataset.look, goal.body); mark(); })); $$('[data-body]').forEach(b => b.addEventListener('click', () => { own(); go(goal.look, +b.dataset.body); mark(); })); $$('[data-tone]').forEach(b => b.addEventListener('click', () => setTone(+b.dataset.tone))); $$('[data-lane]').forEach(b => b.addEventListener('click', () => { tr.toggleLane(b.dataset.lane); control(); mark(); })); $$('[data-hz]').forEach(b => b.addEventListener('click', () => { if (S && S.mains !== +b.dataset.hz) { S.events.length = 0; S.setMains(+b.dataset.hz); say(b.dataset.hz + ' Hz mains, ' + S.bpm.toFixed(2) + ' bpm'); mark(); } }));
+  const press = on => { if (quant && live) pressed = on; else pressed = false; sinkEl.classList.toggle('down', pressed); }, wire = () => { quant = !quant; press(false); if (S) { S.calm(); S.mode = S.want; } ride.shut = false; control(); say(quant ? 'Quantize on' : 'Quantize off'); mark(); };
   sinkEl.addEventListener('pointerdown', e => { sinkEl.setPointerCapture(e.pointerId); press(true); }); for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) sinkEl.addEventListener(n, () => press(false)); sinkEl.addEventListener('keydown', e => { if ((e.key === ' ' || e.key === 'Enter') && !e.repeat) press(true); }); sinkEl.addEventListener('keyup', e => { if (e.key === ' ' || e.key === 'Enter') press(false); }); sinkEl.addEventListener('contextmenu', e => e.preventDefault()); $('#quant').addEventListener('click', wire);
   const watch = () => { mon.hidden = !mon.hidden; out.hidden = $('#beat').hidden = mon.hidden; mark(); }, fullscreen = () => { const d = document, p = d.fullscreenElement ? d.exitFullscreen() : $('#stage').requestFullscreen && $('#stage').requestFullscreen(); if (p && p.catch) p.catch(() => say('Full screen is not available here')); };
-  $('#auto').addEventListener('click', () => { auto = !auto; slotT = 0; mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
+  $('#auto').addEventListener('click', () => { tr.setAuto(!tr.auto); slotT = 0; control(); mark(); }); $('#cam').addEventListener('click', () => { camera(); }); $('#watch').addEventListener('click', watch); $('#line').addEventListener('click', line); $('#song').addEventListener('click', () => { if (ext.from === 'file') inside(); else $('#file').click(); }); $('#file').addEventListener('change', e => { load(e.target.files[0]); e.target.value = ''; }); $('#mute').addEventListener('click', () => quiet(!muted)); $('#born').addEventListener('click', fresh); $('#shuffle').addEventListener('click', another); $('#full').addEventListener('click', fullscreen);
   $$('input[data-knob]').forEach(r => { const set = () => { knob[r.dataset.knob] = +r.value / 100; }; r.addEventListener('input', set); r.addEventListener('dblclick', () => { r.value = r.defaultValue; set(); }); set(); });
   // mouse: click for a contraction from that side, drag to tilt the body
   let drag = null; canvas.addEventListener('pointermove', e => { wake(); if (drag) { const x = e.clientX - drag.x, y = e.clientY - drag.y; if (Math.hypot(x, y) > 7) drag.far = true; if (drag.far) tiltTo = [clamp(drag.a + y / 260, -1.1, 1.1), clamp(drag.b + x / 260, -1.1, 1.1)]; } }); canvas.addEventListener('pointerdown', e => { if (!live) return; drag = { x: e.clientX, y: e.clientY, a: tiltTo[0], b: tiltTo[1], far: false }; canvas.setPointerCapture(e.pointerId); wake(); });
@@ -208,15 +212,15 @@ function boot() {
   addEventListener('dragover', e => e.preventDefault()); addEventListener('drop', e => { e.preventDefault(); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
   addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey || !live) return; if (lesson.on && !/^(m|f)$/i.test(e.key)) { if (e.key === 'Escape') lesson.stop(); return; } const k = e.key.toLowerCase(), i = '123456'.indexOf(k), j = 'qwertyu'.indexOf(k); if (e.target.matches && e.target.matches('input[type=range]') && /^arrow/.test(k)) return;
-    if (i >= 0) { own(); if (!LOOK[goal.look].trace) go(goal.look, i); mark(); } else if (j >= 0) { own(); go(j, goal.body); mark(); } else if (k === 'x') another(); else if (k === 'i') setTone(now.neg ? 0 : 1); else if (k === 'g') held = true; else if (k === 'd') { if (!e.repeat) press(true); } else if (k === 'k') wire(); else if (k === 'b') black = !black; else if (k === 'm') quiet(!muted); else if (k === 'c') $('#cam').click(); else if (k === 'v') watch(); else if (k === 'a') $('#auto').click(); else if (k === 'n') fresh(); else if (k === 'f') fullscreen(); else if (k === 'h') panelEl.classList.toggle('off');
-    else if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); run = !run; control(); if (run && S && !ext.from) S.start(ctx.currentTime + .05); if (ext.player && ext.from === 'file') run ? ext.player.play() : ext.player.pause(); say(run ? 'Running' : 'Paused'); }
+    if (i >= 0) { own(); if (!LOOK[goal.look].trace) go(goal.look, i); mark(); } else if (j >= 0) { own(); go(j, goal.body); mark(); } else if (k === 'x') another(); else if (k === 'i') setTone(now.neg ? 0 : 1); else if (k === 'g') held = true; else if (k === 'd') { if (!e.repeat) press(true); } else if (k === 'k') wire(); else if (k === 'b') { black = !black; control(); } else if (k === 'm') quiet(!muted); else if (k === 'c') $('#cam').click(); else if (k === 'v') watch(); else if (k === 'a') $('#auto').click(); else if (k === 'n') fresh(); else if (k === 'f') fullscreen(); else if (k === 'h') panelEl.classList.toggle('off');
+    else if (k === ' ' && !(e.target.closest && e.target.closest('button'))) { e.preventDefault(); run = !run; if (!run && S) S.events.length = 0; control(); if (run && S && !ext.from) S.resume(ctx.currentTime + .05); if (ext.player && ext.from === 'file') run ? ext.player.play() : ext.player.pause(); say(run ? 'Running' : 'Paused'); }
   }); addEventListener('keyup', e => { const k = e.key.toLowerCase(); if (k === 'g') held = false; if (k === 'd') press(false); }); addEventListener('blur', () => { held = false; press(false); }); panelEl.addEventListener('pointermove', wake); panelEl.addEventListener('focusin', wake);
 
-  document.addEventListener('visibilitychange', awake); addEventListener('pageshow', awake); for (const n of ['pointerdown', 'touchend', 'keydown']) addEventListener(n, awake, true);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && S && ctx) S.prune(heard()); awake(); }); addEventListener('pageshow', awake); for (const n of ['pointerdown', 'touchend', 'keydown']) addEventListener(n, awake, true);
   setInterval(control, 33);
   const im = new Image(); im.onload = () => E.letters(im); im.src = 'letters.png'; half = 2; new ResizeObserver(() => { fit(); lesson.fit(); once = true; }).observe(canvas); fit(); mark();  if (calm) { run = false; frame(.016); }
   let next = 1; const prepare = () => { if (next < 6) { E.body.get(next++); setTimeout(prepare, 160); } }; setTimeout(prepare, 500);
   requestAnimationFrame(loop);
-  window.__vj = { lesson, learn, watched, E, gel, hands, ride, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, set run(x) { run = x; }, set auto(x) { auto = x; }, set held(x) { held = x; }, ext };
+  window.__vj = { lesson, learn, watched, E, gel, hands, ride, tr, press, wire, go, another, goal, get turn() { return turn; }, get wait() { return wait; }, time: () => T, get sea() { return sea; }, get deep() { return deep; }, get hover() { return hover; }, now, v, knob, play, env, frame, values, control, setLook, setBody, setTone, begin, camera, squeeze, monitor, mon, get S() { return S; }, get ctx() { return ctx; }, get shown() { return shown; }, get live() { return live; }, get reading() { return reading; }, get auto() { return tr.auto; }, set auto(x) { tr.setAuto(x); }, get form() { return tr.form; }, set run(x) { run = x; }, set held(x) { held = x; }, ext };
 }
 requestAnimationFrame(() => setTimeout(boot, 0));

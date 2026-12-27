@@ -107,6 +107,8 @@ function boot() {
   let prevSub = 0;
   let kickEnv = 0;
   let burstEnv = 0;
+  let pendingSwapRing = 0;
+  let swapPulseTimer = 0;
   let half = 2;
   let turn = null;
   let pulses = [];
@@ -122,7 +124,32 @@ function boot() {
   // ---- Audio & Dual-Deck Engine ----
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   const ctx = AudioCtx ? new AudioCtx({ latencyHint: 'interactive' }) : null;
-  const decks = ctx ? Decks.make(ctx, { onDeckChange: () => renderDeckUi() }) : null;
+  const decks = ctx ? Decks.make(ctx, {
+    onDeckChange: () => renderDeckUi(),
+    onMixChange: () => renderDeckUi(),
+    onBassSwap: ev => scheduleBassSwapPulse(ev),
+  }) : null;
+
+  function triggerBassSwapPulse(ev) {
+    squeeze(1.0, undefined, true);
+    burstEnv = Math.max(burstEnv, 0.72);
+    kickEnv = Math.max(kickEnv, 0.95);
+    pendingSwapRing = 1;
+    if (ev && ev.to) {
+      say('Bass Swap → Deck ' + ev.to);
+    }
+    renderDeckUi();
+  }
+
+  function scheduleBassSwapPulse(ev) {
+    clearTimeout(swapPulseTimer);
+    const delayMs = ev && ev.delaySec > 0.012 ? Math.round(ev.delaySec * 1000) : 0;
+    if (delayMs > 0) {
+      swapPulseTimer = setTimeout(() => triggerBassSwapPulse(ev), delayMs);
+    } else {
+      triggerBassSwapPulse(ev);
+    }
+  }
 
   function formatTime(sec) {
     if (!Number.isFinite(sec) || sec < 0) return '--:--';
@@ -153,34 +180,51 @@ function boot() {
 
   function renderDeckUi() {
     if (!decks) return;
-    const master = decks.getMasterState();
+    const mix = decks.getMixState();
+    const master = mix.master;
     for (const id of ['A', 'B']) {
       const k = id.toLowerCase();
-      const st = decks.getState(id);
+      const st = decks.getDeckState(id);
       const card = $('#deck-' + k);
       const roleEl = $('#role-' + k);
       const title = $('#title-' + k);
       const meta = $('#meta-' + k);
       const playBtn = $('#play-' + k);
+      const stopBtn = $('#stop-' + k);
+      const muteDeckBtn = $('#mute-' + k);
+      const focusBtn = $('#focus-' + k);
       const status = $('#status-' + k);
       if (!card) continue;
 
       card.classList.toggle('playing', st.playing);
       card.classList.toggle('master', st.isMaster);
+      card.classList.toggle('focused', st.focused);
       title.textContent = st.name || 'No track loaded';
 
       if (roleEl) {
-        if (st.isMaster) {
-          roleEl.textContent = master.locked
-            ? 'MASTER · LOCK'
-            : st.returningToNative
-              ? 'MASTER · GLIDE'
-              : 'MASTER';
-        } else if (st.playing && master.locked) {
-          roleEl.textContent = st.syncClamped ? 'SYNC · ±20% CAP' : 'SYNC';
+        const parts = [];
+        parts.push(st.role === 'primary' ? 'PRIMARY' : 'SECONDARY');
+        if (st.fadingOut) {
+          parts.push('FADING OUT');
+        } else if (st.eqMode === 'full') {
+          parts.push('FULL');
+        } else if (st.eqMode === 'layer') {
+          parts.push('HPF 260 Hz');
+        } else if (st.eqMode === 'air') {
+          parts.push('AIR 650 Hz');
         } else {
-          roleEl.textContent = '';
+          parts.push('QUEUED');
         }
+        if (st.deckMuted) {
+          parts.push('MUTED');
+        } else if (st.isMaster && master.locked) {
+          parts.push('LOCK');
+        } else if (st.isMaster && st.returningToNative) {
+          parts.push('GLIDE');
+        } else if (st.playing && !st.isMaster && master.locked) {
+          parts.push(st.syncClamped ? 'SYNC ±20%' : 'SYNC');
+        }
+        roleEl.textContent = parts.join(' · ');
       }
 
       const pos = decks.getPosition(id);
@@ -194,6 +238,16 @@ function boot() {
       playBtn.setAttribute('aria-pressed', String(st.playing));
       playBtn.disabled = !st.loaded || st.loading;
 
+      if (stopBtn) stopBtn.disabled = !st.loaded || (!st.playing && pos <= 0);
+      if (muteDeckBtn) {
+        muteDeckBtn.setAttribute('aria-pressed', String(st.deckMuted));
+        muteDeckBtn.textContent = st.deckMuted ? 'Unmute' : 'Mute';
+        muteDeckBtn.disabled = !st.loaded;
+      }
+      if (focusBtn) {
+        focusBtn.setAttribute('aria-pressed', String(st.focused));
+      }
+
       $$('[data-deck-cal="' + id + '"]').forEach(btn => {
         btn.disabled = !st.loaded || st.loading;
       });
@@ -203,25 +257,52 @@ function boot() {
       } else if (st.analyzing) {
         status.textContent = 'Analyzing beatgrid…';
       } else if (st.playing) {
-        if (st.returningToNative && st.nativeBpm) {
+        if (st.fadingOut) {
+          status.textContent = 'Fading out air layer…';
+        } else if (st.returningToNative && st.nativeBpm) {
           status.textContent = 'Gliding back to native ' + st.nativeBpm.toFixed(1) + ' BPM';
+        } else if (st.eqMode === 'layer' && master.masterBpm) {
+          const foldNote = st.syncOctave === 2 ? ' · 2× fold' : st.syncOctave === 0.5 ? ' · ½× fold' : '';
+          const capNote = st.syncClamped ? ' · clamped ±20%' : '';
+          status.textContent = 'Layered (HPF 260 Hz) · synced ' + master.masterBpm.toFixed(1) + ' BPM' + foldNote + capNote;
+        } else if (st.eqMode === 'air') {
+          status.textContent = 'Outgoing air layer (HPF 650 Hz) · Clear Old or drop next track';
         } else if (!st.isMaster && master.locked && master.masterBpm) {
           const foldNote = st.syncOctave === 2 ? ' · 2× fold' : st.syncOctave === 0.5 ? ' · ½× fold' : '';
           const capNote = st.syncClamped ? ' · clamped ±20%' : '';
           status.textContent = 'Synced to ' + master.masterBpm.toFixed(1) + ' BPM' + foldNote + capNote;
         } else if (st.isMaster && master.locked && master.masterBpm) {
-          status.textContent = 'Master locked at ' + master.masterBpm.toFixed(1) + ' BPM';
+          status.textContent = 'Primary full-range · locked at ' + master.masterBpm.toFixed(1) + ' BPM';
         } else {
-          status.textContent = st.nativeBpm ? 'Playing · native ' + st.nativeBpm.toFixed(1) + ' BPM' : 'Playing';
+          status.textContent = st.nativeBpm ? 'Primary full-range · native ' + st.nativeBpm.toFixed(1) + ' BPM' : 'Playing full-range';
         }
       } else if (st.loaded) {
         status.textContent = st.nativeBpm
-          ? 'Ready · ' + st.nativeBpm.toFixed(1) + ' BPM · phase ' + Math.round(st.downbeat * 1000) + ' ms'
-          : 'Ready · drop MP3 / WAV / OGG / FLAC';
+          ? 'Queued · ' + st.nativeBpm.toFixed(1) + ' BPM · phase ' + Math.round(st.downbeat * 1000) + ' ms'
+          : 'Queued · drop MP3 / WAV / OGG / FLAC';
       } else {
         status.textContent = 'Drop MP3 / WAV / OGG / FLAC';
       }
     }
+
+    const stageLabel = $('#mix-stage-label');
+    if (stageLabel) {
+      stageLabel.textContent = mix.stage.toUpperCase() + ' · PRIMARY ' + mix.primary;
+    }
+    const advBtn = $('#mix-advance-btn');
+    if (advBtn) {
+      advBtn.textContent = mix.nextActionLabel + ' [Enter]';
+      advBtn.disabled = mix.nextAction === 'none' || mix.nextAction === 'clearing';
+    }
+    const jumpLabel = $('#jump-focus-label');
+    if (jumpLabel) {
+      jumpLabel.textContent = 'Jump [' + mix.focused + ']';
+    }
+    const focusedSt = decks.getDeckState(mix.focused);
+    $$('[data-jump]').forEach(btn => {
+      btn.disabled = !focusedSt.loaded || focusedSt.loading;
+    });
+
     const muteBtn = $('#mute-btn');
     if (muteBtn) muteBtn.setAttribute('aria-pressed', String(decks.muted));
   }
@@ -407,6 +488,14 @@ function boot() {
       ring[1] = gel.cy;
       ring[2] = 0.06;
       ring[3] = 0.004 * spec.sub;
+    }
+
+    if (pendingSwapRing > 0) {
+      pendingSwapRing = 0;
+      ring[0] = gel.cx;
+      ring[1] = gel.cy;
+      ring[2] = 0.085;
+      ring[3] = 0.008;
     }
 
     // Gentle ambient breath contraction when silent
@@ -693,7 +782,67 @@ function boot() {
     }
   }
 
+  function handleAdvanceMixStage() {
+    if (!decks) return null;
+    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+    const res = decks.advanceMixStage();
+    if (res && res.ok) {
+      if (res.action === 'play') say('Playing Deck ' + res.deckId + ' (Solo)');
+      else if (res.action === 'layer_in') say('Layer In Deck ' + res.deckId + ' (HPF 260 Hz)');
+      else if (res.action === 'clear_old') say('Clearing Deck ' + res.deckId + ' (' + res.bars + ' bars)');
+    }
+    renderDeckUi();
+    return res;
+  }
+
   // ---- UI Event Wiring ----
+  const mixAdvanceBtn = $('#mix-advance-btn');
+  if (mixAdvanceBtn) {
+    mixAdvanceBtn.addEventListener('click', () => handleAdvanceMixStage());
+  }
+
+  $$('[data-jump]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const beats = Number(btn.dataset.jump);
+      const res = decks.beatJump(beats);
+      if (res && res.ok) {
+        say('Deck ' + res.deckId + ' jump ' + (beats > 0 ? '+' : '') + beats + ' beats');
+      }
+      renderDeckUi();
+    });
+  });
+
+  $$('[data-deck-stop]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const id = btn.dataset.deckStop;
+      decks.stopDeck(id);
+      say('Stopped Deck ' + id);
+      renderDeckUi();
+    });
+  });
+
+  $$('[data-deck-mute]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const id = btn.dataset.deckMute;
+      const mutedNow = decks.toggleMuteDeck(id);
+      say('Deck ' + id + (mutedNow ? ' muted' : ' unmuted'));
+      renderDeckUi();
+    });
+  });
+
+  $$('[data-deck-focus]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!decks) return;
+      const id = btn.dataset.deckFocus;
+      decks.setFocusedDeck(id);
+      say('Focus → Deck ' + id);
+      renderDeckUi();
+    });
+  });
+
   $$('[data-play]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!decks) return;
@@ -774,13 +923,13 @@ function boot() {
     });
   });
 
-  // Fallback window drop targets whichever deck is currently idle (prefers B if A is playing)
+  // Fallback window drop targets the secondary/outgoing deck slot for endless A↔B↔C mixing
   addEventListener('dragover', e => e.preventDefault());
   addEventListener('drop', e => {
     e.preventDefault();
     const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
     if (!file || !decks) return;
-    const targetDeck = decks.decks.A.playing && !decks.decks.B.playing ? 'B' : 'A';
+    const targetDeck = decks.getMixState().secondary;
     handleFileLoad(targetDeck, file);
   });
 
@@ -836,11 +985,22 @@ function boot() {
   canvas.addEventListener('pointercancel', endDrag);
   canvas.addEventListener('dblclick', () => { tiltTo = [0, 0]; });
 
-  // Keyboard shortcuts: 1-6 Species, Q/W/E/R/T/Y/U/O Readings, Space Play/Pause A, M Mute, H HUD, I Print tone
+  // Keyboard shortcuts: 1-6 Species, Q/W/E/R/T/Y/U/O Readings, Space Play/Pause Primary, Enter/Tab Mix Stage, M Mute, H HUD, I Print tone
   addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' && e.target.type !== 'button') return;
+
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      handleAdvanceMixStage();
+      return;
+    }
+    if (e.key === 'Enter' && !(e.target && e.target.closest && e.target.closest('button'))) {
+      e.preventDefault();
+      handleAdvanceMixStage();
+      return;
+    }
 
     const k = e.key.toLowerCase();
     const spIdx = '123456'.indexOf(k);
@@ -864,7 +1024,7 @@ function boot() {
       e.preventDefault();
       if (decks) {
         if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-        decks.togglePlay('A');
+        decks.togglePlay(decks.getMixState().primary);
         renderDeckUi();
       }
     }
@@ -905,6 +1065,8 @@ function boot() {
     toggleHud,
     loadDemoTracks,
     handleFileLoad,
+    advanceMixStage: handleAdvanceMixStage,
+    triggerBassSwapPulse,
     squeeze,
     fit,
     warmFields,

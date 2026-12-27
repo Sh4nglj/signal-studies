@@ -36,26 +36,39 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 #hud.off{opacity:0;transform:translateY(12px);pointer-events:none}
 
 .decks{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.deck{border:1px solid var(--hair);padding:9px 12px;display:grid;gap:6px;transition:border-color .15s,background .15s}
+.deck{border:1px solid var(--hair);padding:9px 12px;display:grid;gap:6px;transition:border-color .15s,background .15s,box-shadow .15s}
 .deck.dragover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 10%,transparent)}
 .deck.playing{border-color:color-mix(in srgb,var(--ink) 75%,transparent)}
+.deck.focused{box-shadow:inset 2px 0 0 var(--ink)}
 .deck-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .deck-id{letter-spacing:.08em;color:var(--mid)}
-.deck.playing .deck-id{color:var(--ink)}
+.deck.playing .deck-id,.deck.focused .deck-id{color:var(--ink)}
 .deck-role{font-size:10px;letter-spacing:.06em;color:var(--mid);white-space:nowrap}
 .deck.master .deck-role{color:var(--ink)}
 .deck-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .deck-meta{color:var(--mid);white-space:nowrap}
 .deck-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
-.deck-btns{display:flex;align-items:center;gap:14px}
-.deck-btns button{min-height:26px;border-bottom:1px solid var(--hair);color:var(--ink);white-space:nowrap}
+.deck-btns{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.deck-btns button{min-height:24px;border-bottom:1px solid var(--hair);color:var(--ink);white-space:nowrap}
 .deck-btns button:hover{border-bottom-color:var(--ink)}
+.deck-btns button:disabled{opacity:.35;cursor:default}
 .deck-btns button[aria-pressed=true]{border-bottom:2px solid var(--ink)}
 .deck-cal{display:flex;align-items:center;gap:5px}
 .deck-cal button{min-height:22px;padding:0 5px;border:1px solid var(--hair);color:var(--mid);font-size:11px;line-height:20px;white-space:nowrap}
 .deck-cal button:hover{color:var(--ink);border-color:var(--ink)}
 .deck-cal button:disabled{opacity:.35;cursor:default}
 .deck-hint{color:var(--mid);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.mix-bar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:6px 10px;border:1px solid var(--hair)}
+.mix-stage-group{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.mix-stage-label{font-size:11px;letter-spacing:.06em;color:var(--mid);text-transform:uppercase;white-space:nowrap}
+#mix-advance-btn{min-height:26px;padding:0 10px;border:1px solid var(--ink);color:var(--ink);letter-spacing:.04em;white-space:nowrap}
+#mix-advance-btn:hover{background:color-mix(in srgb,var(--ink) 14%,transparent)}
+#mix-advance-btn:disabled{opacity:.35;border-color:var(--hair);cursor:default}
+.jump-group{display:flex;align-items:center;gap:5px}
+.jump-group button{min-height:22px;padding:0 6px;border:1px solid var(--hair);color:var(--mid);font-size:11px;line-height:20px;white-space:nowrap}
+.jump-group button:hover{color:var(--ink);border-color:var(--ink)}
+.jump-group button:disabled{opacity:.35;cursor:default}
 
 .controls{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 24px}
 .set{display:flex;flex-wrap:wrap;align-items:center;gap:0 13px}
@@ -92,7 +105,10 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
         <div class="deck-actions">
           <div class="deck-btns">
             <button type="button" id="play-a" data-play="A" aria-pressed="false" title="Space. Play or pause Deck A">Play</button>
-            <button type="button" id="load-a" data-load="A" title="Load a local audio file onto Deck A">Load file</button>
+            <button type="button" id="stop-a" data-deck-stop="A" title="Stop and cue Deck A">Stop</button>
+            <button type="button" id="mute-a" data-deck-mute="A" aria-pressed="false" title="Mute Deck A independently">Mute</button>
+            <button type="button" id="focus-a" data-deck-focus="A" aria-pressed="true" title="Focus Deck A for Beat Jump">Focus</button>
+            <button type="button" id="load-a" data-load="A" title="Load a local audio file onto Deck A">Load</button>
             <input type="file" id="file-a" data-file="A" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
           </div>
           <div class="deck-cal" role="group" aria-label="Deck A BPM calibration">
@@ -116,7 +132,10 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
         <div class="deck-actions">
           <div class="deck-btns">
             <button type="button" id="play-b" data-play="B" aria-pressed="false" title="Play or pause Deck B">Play</button>
-            <button type="button" id="load-b" data-load="B" title="Load a local audio file onto Deck B">Load file</button>
+            <button type="button" id="stop-b" data-deck-stop="B" title="Stop and cue Deck B">Stop</button>
+            <button type="button" id="mute-b" data-deck-mute="B" aria-pressed="false" title="Mute Deck B independently">Mute</button>
+            <button type="button" id="focus-b" data-deck-focus="B" aria-pressed="false" title="Focus Deck B for Beat Jump">Focus</button>
+            <button type="button" id="load-b" data-load="B" title="Load a local audio file onto Deck B">Load</button>
             <input type="file" id="file-b" data-file="B" accept="audio/*,.mp3,.wav,.ogg,.flac,.m4a,.aac" hidden>
           </div>
           <div class="deck-cal" role="group" aria-label="Deck B BPM calibration">
@@ -128,6 +147,20 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
           </div>
         </div>
         <span class="deck-hint" id="status-b">Drop MP3 / WAV / OGG / FLAC</span>
+      </div>
+    </div>
+
+    <div class="mix-bar" role="group" aria-label="Bass-Swap Mix Stage and Beat Jump">
+      <div class="mix-stage-group">
+        <span class="mix-stage-label" id="mix-stage-label">SOLO · PRIMARY A</span>
+        <button type="button" id="mix-advance-btn" title="Enter or Tab. Advance Solo → Layer In → Bass Swap → Clear Old">Start Deck A [Enter]</button>
+      </div>
+      <div class="jump-group" role="group" aria-label="Quantized Beat Jump">
+        <span class="set-label" id="jump-focus-label">Jump [A]</span>
+        <button type="button" data-jump="-8" title="Beat Jump -8 beats on focused deck">-8</button>
+        <button type="button" data-jump="-4" title="Beat Jump -4 beats on focused deck">-4</button>
+        <button type="button" data-jump="4" title="Beat Jump +4 beats on focused deck">+4</button>
+        <button type="button" data-jump="8" title="Beat Jump +8 beats on focused deck">+8</button>
       </div>
     </div>
 

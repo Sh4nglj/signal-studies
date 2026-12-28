@@ -35,3 +35,9 @@ A hand behind a translucent membrane. An interactive study of touch, attachment 
 A jellyfish from above, printed in grain. Play it with bare hands in front of a webcam. Pinch, turn the palm, close a fist.
 
 [Play in the browser](https://sh4nglj.github.io/signal-studies/vj-003-scyphozoa/) · [Gestures, keys and source](./vj-003-scyphozoa/README.md)
+
+## [VJ-005 / Gesture DJ](./vj-005-gesture-dj/)
+
+Auto-beatmatched dual-deck audiovisual DJ mixing over a single **Species**-bound jellyfish stage and beat-aligned dual waveforms. Sculpt bipolar filters, swell reverb and dub tails, pinch-drag quantized beat jumps, and fire **Bass Swap** transitions with bare hands or mouse and keyboard.
+
+[Play in the browser](https://sh4nglj.github.io/signal-studies/vj-005-gesture-dj/) · [Bass-Swap workflow, gestures, keys and source](./vj-005-gesture-dj/README.md)

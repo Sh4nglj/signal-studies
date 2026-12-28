@@ -992,3 +992,48 @@ test('Clear Old quantizes fade-out start to next beat/bar boundary by default an
   assert.equal(imm.ok, true);
   assert.ok(Math.abs(imm.fadeStartTime - 2.15) < 1e-5, `expected immediate fadeStartTime at 2.15 s, got ${imm.fadeStartTime}`);
 });
+
+test('barJump jumps backward and forward by 1 bar (±4 beats) while preserving beatgrid phase lock', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx, { quantize: 'beat' });
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'A', bpm: 120, downbeat: 0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 60, 48000), { name: 'B', bpm: 120, downbeat: 0 });
+
+  // Invalid bars rejected cleanly
+  const bad = engine.barJump(0);
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, 'invalid_bars');
+
+  // Playing dual-deck: 120 BPM => 0.5 s/beat => 2.0 s/bar
+  engine.play('A');
+  ctx.advance(0.1);
+  engine.layerIn(); // B starts at t = 0.5 s
+  ctx.setTime(4.25); // A at 4.25 s (phase 0.5 of beat 8), B at 3.75 s (phase 0.5 of beat 7)
+
+  const fwd = engine.barJump(1); // +1 bar (+4 beats = +2.0 s) on focused Deck A
+  assert.equal(fwd.ok, true);
+  assert.equal(fwd.bars, 1);
+  assert.equal(fwd.beats, 4);
+  assert.ok(Math.abs(fwd.position - 6.25) < 1e-5, `expected +1 bar jump to 6.25 s, got ${fwd.position}`);
+  assert.ok(
+    Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-4,
+    'phase lock between A and B must survive +1 bar jump'
+  );
+
+  const back = engine.barJump(-1); // -1 bar (-4 beats = -2.0 s) back to 4.25 s
+  assert.equal(back.ok, true);
+  assert.equal(back.bars, -1);
+  assert.equal(back.beats, -4);
+  assert.ok(Math.abs(back.position - 4.25) < 1e-5, `expected -1 bar jump back to 4.25 s, got ${back.position}`);
+  assert.ok(
+    Math.abs(engine.getBeatInfo('A').beatPhase - engine.getBeatInfo('B').beatPhase) < 1e-4,
+    'phase lock between A and B must survive -1 bar jump'
+  );
+
+  // Paused deck bar jump works cleanly
+  engine.pause('A');
+  const pausedBefore = engine.getPosition('A');
+  const pFwd = engine.barJump(1, 'A');
+  assert.equal(pFwd.ok, true);
+  assert.ok(Math.abs(pFwd.position - (pausedBefore + 2.0)) < 1e-5);
+});

@@ -16,6 +16,7 @@
   const EQ_FULL_HZ = 20;
   const EQ_LAYER_IN_HZ = 260;
   const EQ_AIR_OUT_HZ = 650;
+  const BEATS_PER_BAR = 4;
   const BEAT_JUMP_SIZES = [-32, -16, -8, -4, 4, 8, 16, 32];
   const AUDIO_EXT_RE = /\.(mp3|wav|ogg|flac|m4a|aac|webm)$/i;
   const RAMP_SEC = 0.015;
@@ -820,6 +821,16 @@
       };
     }
 
+    function barJump(bars, deckId, jumpOpts) {
+      const deck = getDeck(deckId || focusedDeckId);
+      if (!Number.isFinite(bars) || bars === 0) {
+        return { ok: false, deckId: deck.id, reason: 'invalid_bars' };
+      }
+      const res = beatJump(bars * BEATS_PER_BAR, deck.id, jumpOpts);
+      if (!res.ok) return res;
+      return Object.assign({}, res, { bars });
+    }
+
     function seekTo(targetSec, deckId, seekOpts) {
       const deck = getDeck(deckId || focusedDeckId);
       if (!deck.buffer || deck.duration <= 0) {
@@ -1611,6 +1622,7 @@
       bassSwap,
       clearOld,
       beatJump,
+      barJump,
       seekTo,
       halfTempo,
       doubleTempo,
@@ -1641,6 +1653,7 @@
     EQ_FULL_HZ,
     EQ_LAYER_IN_HZ,
     EQ_AIR_OUT_HZ,
+    BEATS_PER_BAR,
     BEAT_JUMP_SIZES,
     isAudioFile,
     make,

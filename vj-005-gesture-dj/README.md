@@ -8,7 +8,7 @@ A zero-build browser audiovisual DJ study for bare hands, mouse or keyboard. Dro
 
 [Open it in the browser](https://sh4nglj.github.io/signal-studies/vj-005-gesture-dj/). Two contrasting-tempo tracks (**Deep Tide** at 122 BPM and **Solar Drift** at 128 BPM) are synthesized offline at startup with no external audio files.
 
-- **Space** plays or pauses the Primary deck; **Enter** or **Tab** steps sequentially through **Solo → Layer In → Bass Swap → Clear Old**.
+- **Space** plays or pauses the Primary deck; **Enter** or **Tab** steps sequentially through **Solo → Layer In → Bass Swap → Clear Old**; **← / →** jump the focused deck backward or forward by 1 bar (`±4` beats).
 - **Load** buttons or drag-and-drop onto Deck A, Deck B, or the stage replace tracks asynchronously (MP3, WAV, OGG, FLAC) without interrupting active playback.
 - **Waveforms**: Click or drag on either the zoomed beat-aligned scrolling lanes or the full-track overview strips to switch focus and perform phase-locked quantized seeking.
 - **Calibration**: Use **÷2**, **×2**, **Tap**, and **- / +** (`±15 ms`) per deck to override detected BPM or downbeat phase on drumless or irregular tracks.
@@ -43,6 +43,7 @@ Handedness is tracked explicitly by **Left** vs **Right** hand across crossings;
 | --- | --- |
 | Space | Play or pause Primary deck |
 | Enter / Tab | Advance mix stage (`Solo → Layer In → Bass Swap → Clear Old`) |
+| ← / → | Jump focused deck backward / forward 1 bar (`±4` beats, phase-locked) |
 | 1 – 6 | Switch global **Species** visual & Master FX (`Aurelia`, `Corona`, `Specimen`, `Alarm`, `Chrysaora`, `Phyllorhiza`) |
 | Q / W / E / R / T / Y / U / O | Switch visual **Reading** (`Film`, `Rays`, `Rings`, `Spiral`, `Matrix`, `Trace`, `Metal`, `Polar`) |
 | F | Hold for momentary **Freeze / Wash** (quantized release) |

@@ -81,6 +81,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 #mix-advance-btn:disabled{opacity:.35;border-color:var(--hair);cursor:default}
 .jump-group{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
 .jump-group button{min-height:22px;padding:0 5px;border:1px solid var(--hair);color:var(--mid);font-size:11px;line-height:20px;white-space:nowrap}
+.jump-group button.bar-step{color:var(--ink);border-color:color-mix(in srgb,var(--ink) 45%,transparent);padding:0 7px}
 .jump-group button:hover{color:var(--ink);border-color:var(--ink)}
 .jump-group button:disabled{opacity:.35;cursor:default}
 
@@ -200,14 +201,14 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       </div>
       <div class="jump-group" role="group" aria-label="Quantized Beat Jump">
         <span class="set-label" id="jump-focus-label">Jump [A]</span>
-        <button type="button" data-jump="-32" title="Beat Jump -32 beats on focused deck">-32</button>
-        <button type="button" data-jump="-16" title="Beat Jump -16 beats on focused deck">-16</button>
-        <button type="button" data-jump="-8" title="Beat Jump -8 beats on focused deck">-8</button>
-        <button type="button" data-jump="-4" title="Beat Jump -4 beats on focused deck">-4</button>
-        <button type="button" data-jump="4" title="Beat Jump +4 beats on focused deck">+4</button>
-        <button type="button" data-jump="8" title="Beat Jump +8 beats on focused deck">+8</button>
-        <button type="button" data-jump="16" title="Beat Jump +16 beats on focused deck">+16</button>
-        <button type="button" data-jump="32" title="Beat Jump +32 beats on focused deck">+32</button>
+        <button type="button" data-jump="-32" title="Beat Jump -32 beats (-8 bars) on focused deck">-32</button>
+        <button type="button" data-jump="-16" title="Beat Jump -16 beats (-4 bars) on focused deck">-16</button>
+        <button type="button" data-jump="-8" title="Beat Jump -8 beats (-2 bars) on focused deck">-8</button>
+        <button type="button" class="bar-step" data-jump="-4" title="Left Arrow (←). Jump backward 1 bar (-4 beats) on focused deck">-1 Bar [←]</button>
+        <button type="button" class="bar-step" data-jump="4" title="Right Arrow (→). Jump forward 1 bar (+4 beats) on focused deck">+1 Bar [→]</button>
+        <button type="button" data-jump="8" title="Beat Jump +8 beats (+2 bars) on focused deck">+8</button>
+        <button type="button" data-jump="16" title="Beat Jump +16 beats (+4 bars) on focused deck">+16</button>
+        <button type="button" data-jump="32" title="Beat Jump +32 beats (+8 bars) on focused deck">+32</button>
       </div>
     </div>
 

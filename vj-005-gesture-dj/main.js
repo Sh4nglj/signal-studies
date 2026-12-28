@@ -1336,6 +1336,29 @@ function boot() {
     mixAdvanceBtn.addEventListener('click', () => handleAdvanceMixStage());
   }
 
+  function triggerBeatJump(beats) {
+    if (!decks) return null;
+    if (waveform) waveform.clearJumpPreview();
+    const res = decks.beatJump(beats);
+    if (res && res.ok) {
+      const sign = beats > 0 ? '+' : '';
+      if (beats % 4 === 0) {
+        const bars = beats / 4;
+        const unit = Math.abs(bars) === 1 ? 'bar' : 'bars';
+        say('Deck ' + res.deckId + ' jump ' + (bars > 0 ? '+' : '') + bars + ' ' + unit + ' (' + sign + beats + ' beats)');
+      } else {
+        say('Deck ' + res.deckId + ' jump ' + sign + beats + ' beats');
+      }
+    }
+    renderDeckUi();
+    return res;
+  }
+
+  function triggerBarJump(bars) {
+    if (!decks || !Number.isFinite(bars) || bars === 0) return null;
+    return triggerBeatJump(bars * (window.Decks && window.Decks.BEATS_PER_BAR || 4));
+  }
+
   $$('[data-jump]').forEach(btn => {
     const beats = Number(btn.dataset.jump);
     btn.addEventListener('pointerenter', () => {
@@ -1346,13 +1369,7 @@ function boot() {
       if (waveform) waveform.clearJumpPreview();
     });
     btn.addEventListener('click', () => {
-      if (!decks) return;
-      if (waveform) waveform.clearJumpPreview();
-      const res = decks.beatJump(beats);
-      if (res && res.ok) {
-        say('Deck ' + res.deckId + ' jump ' + (beats > 0 ? '+' : '') + beats + ' beats');
-      }
-      renderDeckUi();
+      triggerBeatJump(beats);
     });
   });
 
@@ -1536,6 +1553,13 @@ function boot() {
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' && e.target.type !== 'button' && e.target.type !== 'range') return;
 
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      if (tag === 'INPUT' && e.target.type === 'range') return;
+      e.preventDefault();
+      triggerBarJump(e.key === 'ArrowRight' ? 1 : -1);
+      return;
+    }
+
     if (e.key === 'Tab') {
       e.preventDefault();
       handleAdvanceMixStage();
@@ -1636,6 +1660,8 @@ function boot() {
     loadDemoTracks,
     handleFileLoad,
     advanceMixStage: handleAdvanceMixStage,
+    beatJump: triggerBeatJump,
+    barJump: triggerBarJump,
     triggerBassSwapPulse,
     squeeze,
     fit,

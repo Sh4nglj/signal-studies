@@ -499,7 +499,99 @@ function boot() {
         say('Deck ' + res.deckId + ' seek ' + formatTime(res.position));
       }
     },
+    onSetDownbeat: res => {
+      if (res && res.ok) {
+        persistDeckGrid(res.deckId);
+        renderDeckUi();
+        say('Deck ' + res.deckId + ' Bar 1 set @ ' + formatTime(res.snappedSec));
+      }
+    },
   }) : null;
+
+  // ---- Local Fingerprint Grid Cache & Grid Check Panel State ----
+  const GRID_CACHE_KEY = 'vj005.gridCache.v1';
+  const GRID_CACHE_MAX = 500;
+  const gridCheckOpen = { A: false, B: false };
+  const lastLedBeat = { A: -1, B: -1 };
+
+  function readGridCache() {
+    try {
+      const raw = window.localStorage && window.localStorage.getItem(GRID_CACHE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+
+  function writeGridCache(map) {
+    try {
+      if (!window.localStorage) return;
+      const keys = Object.keys(map);
+      if (keys.length > GRID_CACHE_MAX) {
+        keys.sort((a, b) => ((map[a] && map[a].updatedAt) || 0) - ((map[b] && map[b].updatedAt) || 0));
+        const drop = keys.length - GRID_CACHE_MAX;
+        for (let i = 0; i < drop; i++) delete map[keys[i]];
+      }
+      window.localStorage.setItem(GRID_CACHE_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function loadCachedGrid(fingerprint) {
+    if (!fingerprint) return null;
+    const map = readGridCache();
+    const rec = map[fingerprint];
+    return rec && Number.isFinite(rec.bpm) && rec.bpm > 0 ? rec : null;
+  }
+
+  function persistDeckGrid(deckId, forceVerified) {
+    if (!decks) return;
+    const st = decks.getDeckState(deckId);
+    if (!st || !st.fingerprint || !st.nativeBpm) return;
+    const map = readGridCache();
+    map[st.fingerprint] = {
+      bpm: st.nativeBpm,
+      downbeat: st.downbeat,
+      beatPhase: st.beatPhase,
+      verified: forceVerified !== undefined ? !!forceVerified : !!st.gridVerified,
+      updatedAt: Date.now(),
+    };
+    writeGridCache(map);
+  }
+
+  function setGridCheckOpen(deckId, open) {
+    const id = deckId === 'B' ? 'B' : 'A';
+    const next = !!open;
+    gridCheckOpen[id] = next;
+    const other = id === 'A' ? 'B' : 'A';
+    if (waveform && typeof waveform.setGridEditDeck === 'function') {
+      if (next) waveform.setGridEditDeck(id);
+      else if (waveform.getGridEditDeck() === id) waveform.setGridEditDeck(gridCheckOpen[other] ? other : null);
+    }
+    renderDeckUi();
+  }
+
+  function updateBeatLeds() {
+    if (!decks) return;
+    for (const id of ['A', 'B']) {
+      const k = id.toLowerCase();
+      const wrap = $('#leds-' + k);
+      if (!wrap) continue;
+      const st = decks.getDeckState(id);
+      let activeBeat = -1;
+      if (st.loaded && st.nativeBpm) {
+        const info = decks.getBeatInfo(id);
+        if (info) activeBeat = info.beatInBar;
+      }
+      if (lastLedBeat[id] === activeBeat) continue;
+      lastLedBeat[id] = activeBeat;
+      const dots = wrap.children;
+      for (let i = 0; i < dots.length; i++) {
+        dots[i].classList.toggle('on', i === activeBeat);
+      }
+    }
+  }
 
   function setJumpPreview(deckId, deltaBeats) {
     if (waveform) waveform.setJumpPreview(deckId, deltaBeats);
@@ -624,8 +716,42 @@ function boot() {
       }
 
       $$('[data-deck-cal="' + id + '"]').forEach(btn => {
-        btn.disabled = !st.loaded || st.loading;
+        const act = btn.dataset.cal;
+        if (act === 'resync') {
+          btn.disabled = !st.loaded || !st.playing || st.isMaster || !master.locked;
+        } else {
+          btn.disabled = !st.loaded || st.loading;
+        }
       });
+
+      const badgeBtn = $('#grid-badge-' + k);
+      const checkPanel = $('#grid-check-' + k);
+      const tickBtn = $('#tick-' + k);
+      const gridNote = $('#grid-note-' + k);
+      const isOpen = !!gridCheckOpen[id];
+      if (badgeBtn) {
+        badgeBtn.disabled = !st.loaded || st.loading;
+        badgeBtn.setAttribute('aria-expanded', String(isOpen));
+        badgeBtn.classList.toggle('warn', st.gridStatus === 'check_bar' || st.gridStatus === 'check_bpm');
+        badgeBtn.classList.toggle('verified', st.gridStatus === 'verified');
+        if (!st.loaded) badgeBtn.textContent = 'GRID';
+        else if (st.analyzing) badgeBtn.textContent = 'SCAN…';
+        else if (st.gridStatus === 'verified') badgeBtn.textContent = 'VERIFIED';
+        else if (st.gridStatus === 'check_bpm') badgeBtn.textContent = st.tempoDrift ? 'DRIFT' : 'CHECK BPM';
+        else if (st.gridStatus === 'check_bar') badgeBtn.textContent = 'CHECK BAR 1';
+        else badgeBtn.textContent = 'GRID OK';
+      }
+      if (checkPanel) {
+        checkPanel.hidden = !isOpen || !st.loaded;
+      }
+      if (tickBtn) {
+        tickBtn.setAttribute('aria-pressed', String(!!st.metronome));
+      }
+      if (gridNote && st.loaded) {
+        const confPct = Math.round((st.downbeatConfidence || 0) * 100);
+        const driftTxt = st.tempoDrift ? ' · live tempo drift' : '';
+        gridNote.textContent = 'Click waveform beat = Bar 1 · bar ' + confPct + '%' + driftTxt;
+      }
 
       if (st.loading) {
         status.textContent = 'Decoding audio…';
@@ -669,6 +795,13 @@ function boot() {
       advBtn.textContent = mix.nextActionLabel + ' [Enter]';
       advBtn.disabled = mix.nextAction === 'none' || mix.nextAction === 'clearing';
     }
+    const qBtn = $('#quantize-btn');
+    if (qBtn) {
+      const isBar = mix.quantizeMode === 'bar';
+      qBtn.textContent = isBar ? 'Q: Bar' : 'Q: Beat';
+      qBtn.setAttribute('aria-pressed', String(isBar));
+    }
+    updateBeatLeds();
     const jumpLabel = $('#jump-focus-label');
     if (jumpLabel) {
       jumpLabel.textContent = 'Jump [' + mix.focused + ']';
@@ -692,7 +825,19 @@ function boot() {
     try {
       const res = await decks.loadFile(deckId, file);
       if (!res.stale) {
-        say('Deck ' + deckId + ': ' + res.name);
+        const st = decks.getDeckState(deckId);
+        const cached = loadCachedGrid(st.fingerprint);
+        if (cached) {
+          decks.applyGridCalibration(deckId, cached);
+          setGridCheckOpen(deckId, !cached.verified && (st.gridStatus === 'check_bar' || st.gridStatus === 'check_bpm'));
+          say('Deck ' + deckId + ': ' + res.name + (cached.verified ? ' (verified grid)' : ''));
+        } else if (st.gridStatus === 'check_bar' || st.gridStatus === 'check_bpm') {
+          setGridCheckOpen(deckId, true);
+          say('Deck ' + deckId + ': ' + res.name + ' — check Bar 1 alignment', 4000);
+        } else {
+          setGridCheckOpen(deckId, false);
+          say('Deck ' + deckId + ': ' + res.name);
+        }
         squeeze(0.55, undefined, true);
       }
     } catch (err) {
@@ -778,6 +923,7 @@ function boot() {
     stageEl.classList.toggle('neg', !!now.neg);
     markUi();
     if (waveform && !hudEl.classList.contains('off')) waveform.render();
+    if (!hudEl.classList.contains('off')) updateBeatLeds();
     if (hands && (hands.state === 'on' || hands.list.length > 0) && !hudEl.classList.contains('off')) {
       lastMonitorOverlayMs = -Infinity;
       drawHandMonitorOverlay(performance.now(), gestureState);
@@ -1159,6 +1305,7 @@ function boot() {
 
     if (!E || E.lost) {
       if (waveform && !hudEl.classList.contains('off')) waveform.render();
+    if (!hudEl.classList.contains('off')) updateBeatLeds();
       uiTick += dt;
       if (uiTick >= 0.15) {
         uiTick = 0;
@@ -1174,6 +1321,7 @@ function boot() {
       frame(dt);
     }
     if (waveform && !hudEl.classList.contains('off')) waveform.render();
+    if (!hudEl.classList.contains('off')) updateBeatLeds();
 
     uiTick += dt;
     if (uiTick >= 0.15) {
@@ -1325,6 +1473,7 @@ function boot() {
     } else {
       once = true;
       if (waveform && !hudEl.classList.contains('off')) waveform.render();
+    if (!hudEl.classList.contains('off')) updateBeatLeds();
       renderDeckUi();
       renderFxUi();
     }
@@ -1335,6 +1484,24 @@ function boot() {
   if (mixAdvanceBtn) {
     mixAdvanceBtn.addEventListener('click', () => handleAdvanceMixStage());
   }
+
+  const quantizeBtn = $('#quantize-btn');
+  if (quantizeBtn) {
+    quantizeBtn.addEventListener('click', () => {
+      if (!decks || typeof decks.setQuantizeMode !== 'function') return;
+      const next = decks.getQuantizeMode() === 'bar' ? 'beat' : 'bar';
+      decks.setQuantizeMode(next);
+      say('Quantize: ' + (next === 'bar' ? 'Bar (4 beats)' : 'Beat'));
+      renderDeckUi();
+    });
+  }
+
+  $$('[data-grid-toggle]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.gridToggle;
+      setGridCheckOpen(id, !gridCheckOpen[id]);
+    });
+  });
 
   function triggerBeatJump(beats) {
     if (!decks) return null;
@@ -1421,23 +1588,70 @@ function boot() {
       const action = btn.dataset.cal;
       if (action === 'half') {
         const bpm = decks.halfTempo(deckId);
-        if (bpm) say('Deck ' + deckId + ' ÷2 · ' + bpm.toFixed(1) + ' BPM');
+        if (bpm) {
+          persistDeckGrid(deckId);
+          say('Deck ' + deckId + ' ÷2 · ' + bpm.toFixed(1) + ' BPM');
+        }
       } else if (action === 'double') {
         const bpm = decks.doubleTempo(deckId);
-        if (bpm) say('Deck ' + deckId + ' ×2 · ' + bpm.toFixed(1) + ' BPM');
+        if (bpm) {
+          persistDeckGrid(deckId);
+          say('Deck ' + deckId + ' ×2 · ' + bpm.toFixed(1) + ' BPM');
+        }
       } else if (action === 'tap') {
         const res = decks.tapTempo(deckId, performance.now() / 1000);
         if (res.updated && res.bpm) {
+          persistDeckGrid(deckId);
           say('Deck ' + deckId + ' Tap · ' + res.bpm.toFixed(1) + ' BPM');
         } else {
           say('Deck ' + deckId + ' Tap…');
         }
       } else if (action === 'nudge-back') {
         decks.nudgeBeatPhase(deckId, -PHASE_NUDGE_SEC);
+        persistDeckGrid(deckId);
         say('Deck ' + deckId + ' phase -15 ms');
       } else if (action === 'nudge-fwd') {
         decks.nudgeBeatPhase(deckId, PHASE_NUDGE_SEC);
+        persistDeckGrid(deckId);
         say('Deck ' + deckId + ' phase +15 ms');
+      } else if (action === 'bar-back') {
+        const res = decks.shiftBar(deckId, -1);
+        if (res && res.ok) {
+          persistDeckGrid(deckId);
+          say('Deck ' + deckId + ' Bar 1 shifted -1 beat');
+        }
+      } else if (action === 'bar-fwd') {
+        const res = decks.shiftBar(deckId, 1);
+        if (res && res.ok) {
+          persistDeckGrid(deckId);
+          say('Deck ' + deckId + ' Bar 1 shifted +1 beat');
+        }
+      } else if (action === 'set-bar1') {
+        const res = decks.setDownbeatAt(deckId);
+        if (res && res.ok) {
+          persistDeckGrid(deckId);
+          say('Deck ' + deckId + ' Bar 1 anchored @ ' + formatTime(res.snappedSec));
+        }
+      } else if (action === 'jump-drop') {
+        const st = decks.getDeckState(deckId);
+        if (st && st.loaded) {
+          const target = Number.isFinite(st.firstActiveBarSec) ? st.firstActiveBarSec : st.downbeat;
+          const res = decks.seekTo(target, deckId, { quantize: false });
+          if (res && res.ok) say('Deck ' + deckId + ' cue @ ' + formatTime(res.position));
+        }
+      } else if (action === 'tick') {
+        const st = decks.getDeckState(deckId);
+        if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
+        const on = decks.setMetronome(deckId, !(st && st.metronome));
+        say('Deck ' + deckId + ' click ' + (on ? 'ON (Bar 1 high)' : 'OFF'));
+      } else if (action === 'resync') {
+        const res = decks.resyncPhaseToMaster(deckId);
+        if (res && res.ok) say('Deck ' + deckId + ' re-synced to Master Bar');
+      } else if (action === 'lock') {
+        decks.setGridVerified(deckId, true);
+        persistDeckGrid(deckId, true);
+        setGridCheckOpen(deckId, false);
+        say('Deck ' + deckId + ' grid locked & saved');
       }
       renderDeckUi();
     });
@@ -1560,6 +1774,33 @@ function boot() {
       return;
     }
 
+    if (e.key === '[' || e.key === ']') {
+      if (!decks) return;
+      e.preventDefault();
+      const targetId = decks.getMixState().focused;
+      const delta = e.key === ']' ? 1 : -1;
+      const res = decks.shiftBar(targetId, delta);
+      if (res && res.ok) {
+        persistDeckGrid(targetId);
+        say('Deck ' + targetId + ' Bar 1 ' + (delta > 0 ? '+1' : '-1') + ' beat');
+        renderDeckUi();
+      }
+      return;
+    }
+
+    if (e.key === '\\') {
+      if (!decks) return;
+      e.preventDefault();
+      const targetId = decks.getMixState().focused;
+      const res = decks.setDownbeatAt(targetId);
+      if (res && res.ok) {
+        persistDeckGrid(targetId);
+        say('Deck ' + targetId + ' Bar 1 set @ ' + formatTime(res.snappedSec));
+        renderDeckUi();
+      }
+      return;
+    }
+
     if (e.key === 'Tab') {
       e.preventDefault();
       handleAdvanceMixStage();
@@ -1654,6 +1895,7 @@ function boot() {
     setReading,
     setTone,
     toggleHud,
+    setGridCheckOpen,
     renderFxUi,
     engageFreeze,
     releaseFreeze,

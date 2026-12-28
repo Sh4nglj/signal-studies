@@ -1037,3 +1037,73 @@ test('barJump jumps backward and forward by 1 bar (±4 beats) while preserving b
   assert.equal(pFwd.ok, true);
   assert.ok(Math.abs(pFwd.position - (pausedBefore + 2.0)) < 1e-5);
 });
+
+test('Deck Bar-1 calibration (shiftBar, setDownbeatAt, resyncPhaseToMaster, setGridVerified, applyGridCalibration, quantize bar, metronome)', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const engine = Decks.make(ctx);
+  engine.loadBuffer('A', ctx.createBuffer(2, 48000 * 40, 48000), { name: 'Master', bpm: 120, downbeat: 0.0 });
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 40, 48000), { name: 'Track B', bpm: 120, downbeat: 0.0 });
+
+  // shiftBar rotates downbeat by ±1 beat while preserving beatPhase
+  const sh1 = engine.shiftBar('B', 1);
+  assert.equal(sh1.ok, true);
+  assert.ok(Math.abs(sh1.downbeat - 0.5) < 1e-6);
+  assert.ok(Math.abs(sh1.beatPhase - 0.0) < 1e-6);
+
+  const shBack = engine.shiftBar('B', -1);
+  assert.ok(Math.abs(shBack.downbeat - 0.0) < 1e-6);
+
+  // setDownbeatAt snaps nearest beat to Bar 1
+  const sd = engine.setDownbeatAt('B', 1.48); // nearest beat at 1.5 s -> bar beat 3
+  assert.equal(sd.ok, true);
+  assert.ok(Math.abs(sd.downbeat - 1.5) < 1e-6);
+
+  // setQuantizeMode('bar') quantizes Layer In to next 4-beat bar boundary
+  assert.equal(engine.setQuantizeMode('bar'), 'bar');
+  assert.equal(engine.getMixState().quantizeMode, 'bar');
+  engine.play('A');
+  ctx.advance(0.6); // beat 1 of bar 0 -> next bar is at 2.0 s
+  const li = engine.layerIn();
+  assert.equal(li.ok, true);
+  assert.ok(Math.abs(li.when - 2.0) < 1e-5, `expected bar-quantized Layer In at 2.0s, got ${li.when}`);
+
+  // Move to 2.25 s (A is at beatInBar 0, phase 0.5; B is aligned to A's beatInBar 0)
+  ctx.setTime(2.25);
+  assert.equal(engine.getBeatInfo('A').beatInBar, 0);
+  assert.equal(engine.getBeatInfo('B').beatInBar, 0);
+
+  // User realizes B's true Bar 1 is +1 beat later, shifts B's bar, and calls resyncPhaseToMaster
+  engine.shiftBar('B', 1);
+  assert.equal(engine.getBeatInfo('B').beatInBar, 3, 'shifting B grid makes current pos read as beat 3 until resynced');
+  const rs = engine.resyncPhaseToMaster('B');
+  assert.equal(rs.ok, true);
+  assert.equal(engine.getBeatInfo('B').beatInBar, 0, 'resyncPhaseToMaster realigns B to Master beatInBar 0');
+  assert.ok(Math.abs(engine.getBeatInfo('B').beatPhase - engine.getBeatInfo('A').beatPhase) < 1e-4);
+
+  // Local click metronome schedules Bar 1 high ping (1480 Hz) and Beats 2-4 click (880 Hz)
+  const oscBefore = ctx.nodes.filter(n => n.kind === 'oscillator').length;
+  assert.equal(engine.setMetronome('A', true), true);
+  ctx.setTime(3.96);
+  engine.pumpMetronome(0.12); // catches beat 8 (Bar 1 at 4.0s)
+  ctx.setTime(4.46);
+  engine.pumpMetronome(0.12); // catches beat 9 (Beat 2 at 4.5s)
+  const newOscs = ctx.nodes.filter(n => n.kind === 'oscillator').slice(oscBefore);
+  assert.ok(newOscs.length >= 2, `expected metronome oscillators scheduled, got ${newOscs.length}`);
+  const freqs = newOscs.map(o => o.frequency.valueAt(o.starts[0].when));
+  assert.ok(freqs.includes(1480), `expected Bar 1 1480 Hz ping in ${JSON.stringify(freqs)}`);
+  assert.ok(freqs.includes(880), `expected Beat 2 880 Hz click in ${JSON.stringify(freqs)}`);
+
+  // setGridVerified(true) marks verified, turns off metronome, and returns calibration record
+  const rec = engine.setGridVerified('A', true);
+  assert.equal(rec.verified, true);
+  assert.equal(rec.gridStatus, 'verified');
+  assert.equal(engine.getDeckState('A').metronome, false);
+
+  // applyGridCalibration restores saved calibration onto a freshly loaded deck
+  engine.loadBuffer('B', ctx.createBuffer(2, 48000 * 20, 48000), { name: 'Reloaded', bpm: 124, downbeat: 0.2 });
+  assert.equal(engine.applyGridCalibration('B', { bpm: 125.5, downbeat: 0.72, verified: true }), true);
+  const stB = engine.getDeckState('B');
+  assert.equal(stB.nativeBpm, 125.5);
+  assert.ok(Math.abs(stB.downbeat - 0.72) < 1e-6);
+  assert.equal(stB.gridStatus, 'verified');
+});

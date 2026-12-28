@@ -61,6 +61,23 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 .deck.master .deck-role{color:var(--ink)}
 .deck-title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .deck-meta{color:var(--mid);white-space:nowrap}
+.beat-leds{display:inline-flex;align-items:center;gap:2px;flex-shrink:0}
+.beat-leds i{font-style:normal;width:14px;height:14px;display:inline-grid;place-items:center;font-size:9px;line-height:1;border:1px solid var(--hair);color:var(--mid);transition:background .05s,color .05s,border-color .05s}
+.beat-leds i.on{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.beat-leds i.bar1.on{background:#ff7b54;color:#090909;border-color:#ff7b54}
+.neg .beat-leds i.bar1.on{background:#c23b22;color:#ececec;border-color:#c23b22}
+.grid-badge{min-height:18px;padding:0 5px;border:1px solid var(--hair);font-size:10px;line-height:16px;letter-spacing:.05em;color:var(--mid);text-transform:uppercase;white-space:nowrap;flex-shrink:0}
+.grid-badge:hover,.grid-badge[aria-expanded=true]{color:var(--ink);border-color:var(--ink)}
+.grid-badge.warn{background:#ff7b54;color:#090909;border-color:#ff7b54}
+.neg .grid-badge.warn{background:#c23b22;color:#ececec;border-color:#c23b22}
+.grid-badge.verified{color:var(--ink);border-color:color-mix(in srgb,var(--ink) 60%,transparent)}
+.grid-check{display:flex;flex-wrap:wrap;align-items:center;gap:5px 6px;padding:5px 7px;border:1px solid var(--hair);background:color-mix(in srgb,var(--ink) 5%,transparent)}
+.grid-check button{min-height:22px;padding:0 6px;border:1px solid var(--hair);color:var(--ink);font-size:11px;line-height:20px;white-space:nowrap}
+.grid-check button:hover{border-color:var(--ink);background:color-mix(in srgb,var(--ink) 12%,transparent)}
+.grid-check button:disabled{opacity:.35;cursor:default}
+.grid-check button[aria-pressed=true]{background:var(--ink);color:var(--paper);border-color:var(--ink)}
+.grid-check button.grid-lock{border-color:var(--ink)}
+.grid-check-note{margin-left:auto;font-size:10px;color:var(--mid);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .deck-actions{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px 12px}
 .deck-btns{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .deck-btns button{min-height:24px;border-bottom:1px solid var(--hair);color:var(--ink);white-space:nowrap}
@@ -79,6 +96,8 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
 #mix-advance-btn{min-height:26px;padding:0 10px;border:1px solid var(--ink);color:var(--ink);letter-spacing:.04em;white-space:nowrap}
 #mix-advance-btn:hover{background:color-mix(in srgb,var(--ink) 14%,transparent)}
 #mix-advance-btn:disabled{opacity:.35;border-color:var(--hair);cursor:default}
+#quantize-btn{min-height:24px;padding:0 7px;border:1px solid var(--hair);color:var(--mid);font-size:11px;letter-spacing:.04em;white-space:nowrap}
+#quantize-btn:hover,#quantize-btn[aria-pressed=true]{color:var(--ink);border-color:var(--ink)}
 .jump-group{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
 .jump-group button{min-height:22px;padding:0 5px;border:1px solid var(--hair);color:var(--mid);font-size:11px;line-height:20px;white-space:nowrap}
 .jump-group button.bar-step{color:var(--ink);border-color:color-mix(in srgb,var(--ink) 45%,transparent);padding:0 7px}
@@ -142,9 +161,21 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       <div class="deck" id="deck-a" data-deck="A" aria-label="Deck A drop zone">
         <div class="deck-head">
           <span class="deck-id">DECK A</span>
+          <span class="beat-leds" id="leds-a" aria-label="Deck A 4-beat bar phase"><i class="bar1" data-b="0">1</i><i data-b="1">2</i><i data-b="2">3</i><i data-b="3">4</i></span>
+          <button type="button" class="grid-badge" id="grid-badge-a" data-grid-toggle="A" aria-expanded="false" title="Toggle Grid Check &amp; Bar 1 alignment for Deck A">GRID</button>
           <span class="deck-role" id="role-a"></span>
           <span class="deck-title" id="title-a">Synthesizing demo…</span>
           <span class="deck-meta" id="meta-a">--:--</span>
+        </div>
+        <div class="grid-check" id="grid-check-a" data-grid-panel="A" role="group" aria-label="Deck A Bar-1 grid verification" hidden>
+          <button type="button" data-cal="bar-back" data-deck-cal="A" title="[ (focused). Shift Bar 1 left by 1 beat">◀ 1b</button>
+          <button type="button" data-cal="bar-fwd" data-deck-cal="A" title="] (focused). Shift Bar 1 right by 1 beat">1b ▶</button>
+          <button type="button" data-cal="set-bar1" data-deck-cal="A" title="\ (focused). Set nearest beat at playhead as Bar 1">Set 1</button>
+          <button type="button" data-cal="jump-drop" data-deck-cal="A" title="Jump to first active rhythmic Bar 1">Drop</button>
+          <button type="button" data-cal="tick" data-deck-cal="A" id="tick-a" aria-pressed="false" title="Toggle local Bar-1 / 2-3-4 click metronome">Tick</button>
+          <button type="button" data-cal="resync" data-deck-cal="A" id="resync-a" title="Re-align Secondary playback phase to Master">Re-sync</button>
+          <button type="button" class="grid-lock" data-cal="lock" data-deck-cal="A" title="Confirm Bar 1 and remember calibration for this track">Lock ✓</button>
+          <span class="grid-check-note" id="grid-note-a">Click waveform beat = Bar 1</span>
         </div>
         <div class="deck-actions">
           <div class="deck-btns">
@@ -169,9 +200,21 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       <div class="deck" id="deck-b" data-deck="B" aria-label="Deck B drop zone">
         <div class="deck-head">
           <span class="deck-id">DECK B</span>
+          <span class="beat-leds" id="leds-b" aria-label="Deck B 4-beat bar phase"><i class="bar1" data-b="0">1</i><i data-b="1">2</i><i data-b="2">3</i><i data-b="3">4</i></span>
+          <button type="button" class="grid-badge" id="grid-badge-b" data-grid-toggle="B" aria-expanded="false" title="Toggle Grid Check &amp; Bar 1 alignment for Deck B">GRID</button>
           <span class="deck-role" id="role-b"></span>
           <span class="deck-title" id="title-b">Synthesizing demo…</span>
           <span class="deck-meta" id="meta-b">--:--</span>
+        </div>
+        <div class="grid-check" id="grid-check-b" data-grid-panel="B" role="group" aria-label="Deck B Bar-1 grid verification" hidden>
+          <button type="button" data-cal="bar-back" data-deck-cal="B" title="[ (focused). Shift Bar 1 left by 1 beat">◀ 1b</button>
+          <button type="button" data-cal="bar-fwd" data-deck-cal="B" title="] (focused). Shift Bar 1 right by 1 beat">1b ▶</button>
+          <button type="button" data-cal="set-bar1" data-deck-cal="B" title="\ (focused). Set nearest beat at playhead as Bar 1">Set 1</button>
+          <button type="button" data-cal="jump-drop" data-deck-cal="B" title="Jump to first active rhythmic Bar 1">Drop</button>
+          <button type="button" data-cal="tick" data-deck-cal="B" id="tick-b" aria-pressed="false" title="Toggle local Bar-1 / 2-3-4 click metronome">Tick</button>
+          <button type="button" data-cal="resync" data-deck-cal="B" id="resync-b" title="Re-align Secondary playback phase to Master">Re-sync</button>
+          <button type="button" class="grid-lock" data-cal="lock" data-deck-cal="B" title="Confirm Bar 1 and remember calibration for this track">Lock ✓</button>
+          <span class="grid-check-note" id="grid-note-b">Click waveform beat = Bar 1</span>
         </div>
         <div class="deck-actions">
           <div class="deck-btns">
@@ -198,6 +241,7 @@ button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulati
       <div class="mix-stage-group">
         <span class="mix-stage-label" id="mix-stage-label">SOLO · PRIMARY A</span>
         <button type="button" id="mix-advance-btn" title="Enter or Tab. Advance Solo → Layer In → Bass Swap → Clear Old">Start Deck A [Enter]</button>
+        <button type="button" id="quantize-btn" aria-pressed="false" title="Toggle Layer In / Bass Swap quantization between Beat and Bar">Q: Beat</button>
       </div>
       <div class="jump-group" role="group" aria-label="Quantized Beat Jump">
         <span class="set-label" id="jump-focus-label">Jump [A]</span>

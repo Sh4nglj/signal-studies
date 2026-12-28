@@ -431,3 +431,53 @@ test('Waveform.create manages setJumpPreview seam, renders via Beatgrid pyramid,
   wf.destroy();
   assert.equal(canvas.listenerCount('pointerdown'), 0);
 });
+
+test('Waveform Bar-1 styling and Grid Edit mode click-to-set-Bar-1 without seeking scrolling lane', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000, currentTime: 0 });
+  const eng = Decks.make(ctx);
+  eng.loadBuffer('A', ctx.createBuffer(2, 48000 * 16, 48000), { name: 'Track A', bpm: 120, downbeat: 0.0 });
+  eng.loadBuffer('B', ctx.createBuffer(2, 48000 * 16, 48000), { name: 'Track B', bpm: 120, downbeat: 0.0 });
+
+  const vis = Waveform.describeDeckVisualState(eng.getDeckState('A'));
+  assert.ok(vis.gridBarAccent && vis.gridBarAccent !== vis.gridBeat, 'Bar-1 accent must contrast with beat lines');
+
+  const canvas = createFakeCanvas(800, 160);
+  const seeks = [];
+  const downbeats = [];
+  const wf = Waveform.create(canvas, {
+    decks: eng,
+    beatgrid: Beatgrid,
+    windowSec: 8,
+    onSeek: r => seeks.push(r),
+    onSetDownbeat: r => downbeats.push(r),
+  });
+
+  // Enable Grid Edit mode on Deck A
+  assert.equal(wf.setGridEditDeck('A'), 'A');
+  assert.equal(wf.getGridEditDeck(), 'A');
+  wf.render();
+  assert.ok(canvas.drawCalls.some(c => c.includes('CLICK BEAT = BAR 1')), 'Grid Edit mode displays interactive hint');
+
+  // Clicking Deck A scrolling lane at +0.5 wall-sec (beat 1 = 0.5 s) sets Bar 1 without seeking
+  const layout = wf.getLayout();
+  const scAY = layout.scrollA.y + layout.scrollA.h * 0.5;
+  const posBefore = eng.getPosition('A');
+  const plusHalfSecX = layout.centerX + (0.5 / 8) * layout.scrollA.w;
+  canvas.dispatch('pointerdown', { pointerId: 10, button: 0, clientX: plusHalfSecX, clientY: scAY });
+  canvas.dispatch('pointerup', { pointerId: 10, clientX: plusHalfSecX, clientY: scAY });
+
+  assert.equal(downbeats.length, 1);
+  assert.equal(downbeats[0].deckId, 'A');
+  assert.ok(Math.abs(eng.getDeckState('A').downbeat - 0.5) < 1e-5, `expected Bar 1 set to 0.5s, got ${eng.getDeckState('A').downbeat}`);
+  assert.equal(seeks.length, 0, 'scrolling lane click in Grid Edit mode must not seek');
+  assertClose(eng.getPosition('A'), posBefore, 1e-6);
+
+  // Clicking Deck A overview strip still seeks normally even while Grid Edit mode is active
+  const ovAY = layout.overviewA.y + layout.overviewA.h * 0.5;
+  canvas.dispatch('pointerdown', { pointerId: 11, button: 0, clientX: layout.overviewA.x + layout.overviewA.w * 0.5, clientY: ovAY });
+  canvas.dispatch('pointerup', { pointerId: 11, clientX: layout.overviewA.x + layout.overviewA.w * 0.5, clientY: ovAY });
+  assert.equal(seeks.length, 1, 'overview strip click still seeks in Grid Edit mode');
+
+  assert.equal(wf.setGridEditDeck(null), null);
+  wf.destroy();
+});

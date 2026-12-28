@@ -432,8 +432,10 @@
       focusOutline: neg ? '#0b0b0b' : '#ededed',
       jumpColor: neg ? '#c23b22' : '#ff7b54',
       jumpBand: neg ? 'rgba(194, 59, 34, 0.14)' : 'rgba(255, 123, 84, 0.18)',
-      gridBeat: neg ? 'rgba(11, 11, 11, 0.14)' : 'rgba(237, 237, 237, 0.14)',
-      gridBar: neg ? 'rgba(11, 11, 11, 0.42)' : 'rgba(237, 237, 237, 0.44)',
+      gridBeat: neg ? 'rgba(11, 11, 11, 0.13)' : 'rgba(237, 237, 237, 0.13)',
+      gridBar: neg ? 'rgba(194, 59, 34, 0.62)' : 'rgba(255, 123, 84, 0.64)',
+      gridBarAccent: neg ? '#c23b22' : '#ff7b54',
+      gridStatus: d.gridStatus || 'none',
       playhead: neg ? '#0b0b0b' : '#ffffff',
     };
   }
@@ -490,6 +492,7 @@
     const isNegative = typeof o.isNegative === 'function' ? o.isNegative : () => false;
     const onFocusChange = typeof o.onFocusChange === 'function' ? o.onFocusChange : null;
     const onSeek = typeof o.onSeek === 'function' ? o.onSeek : null;
+    const onSetDownbeat = typeof o.onSetDownbeat === 'function' ? o.onSetDownbeat : null;
 
     let cssW = Math.max(1, canvas.clientWidth || canvas.width || 600);
     let cssH = Math.max(1, canvas.clientHeight || canvas.height || 152);
@@ -499,6 +502,16 @@
     // Beat Jump preview seam (driven by Ticket #16 pinch-drag or hover/keyboard)
     const jumpPreviews = { A: null, B: null };
     let dragState = null;
+    let gridEditDeck = null;
+
+    function setGridEditDeck(deckId) {
+      gridEditDeck = normalizeDeckKey(deckId);
+      return gridEditDeck;
+    }
+
+    function getGridEditDeck() {
+      return gridEditDeck;
+    }
 
     function normalizeDeckKey(deckId) {
       if (deckId === null || deckId === undefined) return null;
@@ -680,22 +693,29 @@
 
         // Beat & bar grid lines (rate-scaled so synced A & B align vertically)
         const markers = getVisibleBeatMarkers(deckState, { width: rect.w, windowSec });
+        const editingGrid = gridEditDeck === deckId;
         for (let i = 0; i < markers.length; i++) {
           const m = markers[i];
           const gx = rect.x + m.x;
           ctx2d.strokeStyle = m.isBar ? vis.gridBar : vis.gridBeat;
-          ctx2d.lineWidth = m.isBar ? 1.25 : 1;
+          ctx2d.lineWidth = m.isBar ? 1.75 : 1;
           ctx2d.beginPath();
           ctx2d.moveTo(gx, rect.y);
           ctx2d.lineTo(gx, rect.y + rect.h);
           ctx2d.stroke();
 
-          if (m.isBar && m.barIndex >= 0) {
+          if (m.isBar) {
+            ctx2d.fillStyle = vis.gridBarAccent;
+            ctx2d.fillRect(gx - 2, rect.y, 4.5, 4);
+            if (m.barIndex >= 0) {
+              ctx2d.font = 'bold 9px "Fragment Mono", ui-monospace, Menlo, Consolas, monospace';
+              ctx2d.textAlign = 'left';
+              ctx2d.textBaseline = 'top';
+              ctx2d.fillText(String(m.barIndex + 1), gx + 4, rect.y + 2);
+            }
+          } else if (editingGrid) {
             ctx2d.fillStyle = vis.gridBar;
-            ctx2d.font = '9px "Fragment Mono", ui-monospace, Menlo, Consolas, monospace';
-            ctx2d.textAlign = 'left';
-            ctx2d.textBaseline = 'top';
-            ctx2d.fillText(String(m.barIndex + 1), gx + 3, rect.y + 2);
+            ctx2d.fillRect(gx - 1.5, rect.y + rect.h - 4, 3, 4);
           }
         }
 
@@ -789,6 +809,15 @@
       // Deck role & EQ badge (top-left inside lane)
       const badgeLabel = 'DECK ' + deckId + ' · ' + vis.badge;
       drawRoundedBadge(ctx2d, rect.x + 5, rect.y + 4, badgeLabel, vis.badgeBg, vis.badgeText);
+
+      if (gridEditDeck === deckId) {
+        const hint = 'GRID EDIT · CLICK BEAT = BAR 1';
+        ctx2d.save();
+        ctx2d.font = '10px "Fragment Mono", ui-monospace, Menlo, Consolas, monospace';
+        const hw = Math.ceil(ctx2d.measureText(hint).width) + 10;
+        ctx2d.restore();
+        drawRoundedBadge(ctx2d, Math.max(rect.x + 5, rect.x + rect.w - hw - 5), rect.y + 4, hint, vis.gridBarAccent, '#090909');
+      }
 
       ctx2d.restore();
     }
@@ -917,6 +946,15 @@
       if (!st || !st.loaded || st.duration <= 0) return;
 
       const rawTargetSec = targetSecFromPointer(pt.x, hit.region, hit.rect, st);
+      if (hit.region === 'scroll' && gridEditDeck === hit.deckId) {
+        if (decks && typeof decks.setDownbeatAt === 'function') {
+          const res = decks.setDownbeatAt(hit.deckId, rawTargetSec);
+          if (onSetDownbeat && res && res.ok) onSetDownbeat(res);
+        } else if (onSetDownbeat) {
+          onSetDownbeat({ ok: true, deckId: hit.deckId, snappedSec: rawTargetSec });
+        }
+        return;
+      }
       dragState = {
         pointerId: e.pointerId,
         deckId: hit.deckId,
@@ -977,6 +1015,8 @@
       setJumpPreview,
       clearJumpPreview,
       getJumpPreview,
+      setGridEditDeck,
+      getGridEditDeck,
       cancelDrag() { dragState = null; },
       getLayout() { return layout; },
       setWindowSec(sec) {

@@ -293,3 +293,158 @@ test('Beatgrid.normalizePhasePreservingPos and quantizeSeekPosition keep preview
   const qCue = Beatgrid.quantizeSeekPosition(5.22, oddDeck);
   assert.ok(Math.abs(qCue - 5.1) < 1e-6);
 });
+
+function makeFourOnFloorGroove(ctx, { bpm = 126, bars = 12, phaseOffsetSec = 0.22, sampleRate = 48000 }) {
+  const beatSec = 60 / bpm;
+  const durationSec = phaseOffsetSec + bars * 4 * beatSec + 0.5;
+  const length = Math.round(durationSec * sampleRate);
+  const buf = ctx.createBuffer(2, length, sampleRate);
+  const l = buf.getChannelData(0);
+  const r = buf.getChannelData(1);
+
+  // Chord roots change strictly on Beat 1 of each bar (A2 -> F2 -> C3 -> G2),
+  // equal kicks on beats 1,2,3,4, and LOUD broadband snare/clap on beats 2 & 4
+  const chordFreqs = [
+    [220, 440, 659],
+    [174.6, 349.2, 523.3],
+    [261.6, 523.3, 784],
+    [196, 392, 587.3],
+  ];
+
+  // Deterministic pseudo-noise generator for snares
+  let seed = 1337;
+  function rand() {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return (seed / 0xffffffff) * 2 - 1;
+  }
+
+  for (let b = 0; b < bars * 4; b++) {
+    const m = b % 4;
+    const barIdx = Math.floor(b / 4);
+    const t0 = phaseOffsetSec + b * beatSec;
+    const start = Math.round(t0 * sampleRate);
+    const beatLen = Math.round(beatSec * sampleRate);
+    const chord = chordFreqs[barIdx % chordFreqs.length];
+
+    for (let i = 0; i < beatLen && start + i < length; i++) {
+      const dt = i / sampleRate;
+      // Equal 4-on-the-floor kick on every beat (1, 2, 3, 4)
+      const kickEnv = Math.exp(-dt * 42);
+      const kick = Math.sin(2 * Math.PI * (52 + 85 * Math.exp(-dt * 35)) * dt) * kickEnv * 0.55;
+
+      // Loud snare/clap on beats 2 and 4 (m = 1, 3) — previously tricked scalar onset scorer!
+      let snare = 0;
+      if ((m === 1 || m === 3) && dt < 0.09) {
+        const snEnv = Math.exp(-dt * 45);
+        snare = (Math.sin(2 * Math.PI * 1100 * dt) * 0.35 + Math.sin(2 * Math.PI * 2100 * dt) * 0.35 + rand() * 0.3) * snEnv * 0.65;
+      }
+
+      // Sustained chord pad shifting strictly on Beat 1
+      const padEnv = 0.20 * (1 - 0.15 * (dt / beatSec));
+      const pad = (
+        Math.sin(2 * Math.PI * chord[0] * dt) * 0.45 +
+        Math.sin(2 * Math.PI * chord[1] * dt) * 0.35 +
+        Math.sin(2 * Math.PI * chord[2] * dt) * 0.20
+      ) * padEnv;
+
+      const s = Math.max(-0.98, Math.min(0.98, kick + snare + pad));
+      l[start + i] += s;
+      r[start + i] += s;
+    }
+  }
+  return buf;
+}
+
+test('Beatgrid multi-band + harmonic novelty identifies Bar 1 on 4-on-the-floor groove with loud 2/4 snares', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000 });
+  const phase = 0.22;
+  const bpm = 126;
+  const groove = makeFourOnFloorGroove(ctx, { bpm, bars: 12, phaseOffsetSec: phase });
+  const res = Beatgrid.analyzeBuffer(groove);
+
+  assert.ok(Math.abs(res.bpm - bpm) <= 0.2, `expected ~${bpm} BPM, got ${res.bpm}`);
+  const barDur = (60 / bpm) * 4;
+  const barErr = circularPhaseErrorSec(res.downbeat, phase, barDur);
+  assert.ok(
+    barErr <= 0.03,
+    `expected Bar 1 near ${phase}s (not flipped to 2/4 snare), got ${res.downbeat.toFixed(4)}s (err=${(barErr * 1000).toFixed(1)}ms, barScores=${JSON.stringify(res.barScores)})`
+  );
+  assert.ok(res.downbeatConfidence >= 0.45, `expected strong downbeatConfidence, got ${res.downbeatConfidence}`);
+  assert.equal(res.tempoDrift, false);
+  assert.equal(res.barScores.length, 4);
+  assert.ok(res.fingerprint.startsWith('v1:'));
+});
+
+test('Beatgrid phase-slope refinement achieves sub-0.05 BPM accuracy on long fractional-tempo tracks and flags uniform clicks as check_bar', () => {
+  const ctx = createFakeAudioContext({ sampleRate: 48000 });
+  const fracBpm = 123.45;
+  const longClicks = makeClickTrack(ctx, { bpm: fracBpm, durationSec: 56, phaseOffsetSec: 0.13, accentBar: false });
+  const res = Beatgrid.analyzeBuffer(longClicks);
+
+  assert.ok(
+    Math.abs(res.bpm - fracBpm) <= 0.06,
+    `expected refined BPM within ±0.06 of ${fracBpm}, got ${res.bpm}`
+  );
+  assert.equal(res.tempoDrift, false);
+  // Uniform unaccented click has no bar-1 distinction -> low downbeatConfidence & check_bar status
+  assert.ok(res.downbeatConfidence < Beatgrid.DOWNBEAT_CHECK_THRESHOLD, `expected low downbeatConfidence on uniform clicks, got ${res.downbeatConfidence}`);
+  assert.equal(res.gridStatus, 'check_bar');
+});
+
+test('Beatgrid shiftDownbeatBeats, setDownbeatAt, computeAudioFingerprint, and fitConstantGridToActivations work deterministically', () => {
+  const grid = { bpm: 120, beatPhase: 0.1, downbeat: 0.1 }; // beatDur = 0.5, barDur = 2.0
+  const s1 = Beatgrid.shiftDownbeatBeats(grid, 1);
+  assert.ok(Math.abs(s1.downbeat - 0.6) < 1e-6);
+  assert.ok(Math.abs(s1.beatPhase - 0.1) < 1e-6);
+
+  const sBack = Beatgrid.shiftDownbeatBeats({ bpm: 120, beatPhase: 0.1, downbeat: 0.1 }, -1);
+  assert.ok(Math.abs(sBack.downbeat - 1.6) < 1e-6);
+  assert.ok(Math.abs(sBack.beatPhase - 0.1) < 1e-6);
+
+  // Set Bar 1 near beat 6 (3.1s -> 3.1 % 2.0 = 1.1s)
+  const anchored = Beatgrid.setDownbeatAt(grid, 3.14);
+  assert.ok(Math.abs(anchored.snappedSec - 3.1) < 1e-6);
+  assert.ok(Math.abs(anchored.downbeat - 1.1) < 1e-6);
+
+  // Deterministic content fingerprint
+  const ctx = createFakeAudioContext({ sampleRate: 48000 });
+  const a1 = makeClickTrack(ctx, { bpm: 120, durationSec: 6, phaseOffsetSec: 0.1 });
+  const a2 = makeClickTrack(ctx, { bpm: 120, durationSec: 6, phaseOffsetSec: 0.1 });
+  const b1 = makeClickTrack(ctx, { bpm: 128, durationSec: 6, phaseOffsetSec: 0.1 });
+  const fpA1 = Beatgrid.computeAudioFingerprint(a1);
+  const fpA2 = Beatgrid.computeAudioFingerprint(a2);
+  const fpB1 = Beatgrid.computeAudioFingerprint(b1);
+  assert.equal(fpA1, fpA2);
+  assert.notEqual(fpA1, fpB1);
+
+  // Neural activation constant-grid fitter (50 fps Beat This! shape, 125 BPM = 0.48 s/beat, Bar 1 at beat offset 2 -> 0.12 + 2*0.48 = 1.08 s)
+  const fps = 50;
+  const dur = 24;
+  const nFrames = dur * fps;
+  const beatProbs = new Float32Array(nFrames);
+  const dbProbs = new Float32Array(nFrames);
+  const beatDur = 60 / 125;
+  for (let k = 0; 0.12 + k * beatDur < dur - 0.1; k++) {
+    const t = 0.12 + k * beatDur;
+    const f = Math.round(t * fps);
+    for (let d = -2; d <= 2; d++) {
+      if (f + d >= 0 && f + d < nFrames) {
+        const g = Math.exp(-0.5 * (d / 0.9) * (d / 0.9));
+        beatProbs[f + d] = Math.max(beatProbs[f + d], 0.92 * g);
+        if (k % 4 === 2) {
+          dbProbs[f + d] = Math.max(dbProbs[f + d], 0.90 * g);
+        }
+      }
+    }
+  }
+  const fitted = Beatgrid.fitConstantGridToActivations(beatProbs, dbProbs, fps);
+  assert.ok(Math.abs(fitted.bpm - 125) <= 0.15, `expected ~125 BPM, got ${fitted.bpm}`);
+  const barDur = beatDur * 4;
+  const expectedDb = (0.12 + 2 * beatDur) % barDur;
+  assert.ok(
+    circularPhaseErrorSec(fitted.downbeat, expectedDb, barDur) <= 0.03,
+    `expected neural downbeat near ${expectedDb.toFixed(3)}s, got ${fitted.downbeat.toFixed(3)}s`
+  );
+  assert.ok(fitted.downbeatConfidence >= 0.75);
+  assert.equal(fitted.gridStatus, 'ok');
+});

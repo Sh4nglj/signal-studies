@@ -11,7 +11,7 @@ A zero-build browser audiovisual DJ study for bare hands, mouse or keyboard. Dro
 - **Space** plays or pauses the Primary deck; **Enter** or **Tab** steps sequentially through **Solo → Layer In → Bass Swap → Clear Old**; **← / →** jump the focused deck backward or forward by 1 bar (`±4` beats).
 - **Load** buttons or drag-and-drop onto Deck A, Deck B, or the stage replace tracks asynchronously (MP3, WAV, OGG, FLAC) without interrupting active playback.
 - **Waveforms**: Click or drag on either the zoomed beat-aligned scrolling lanes or the full-track overview strips to switch focus and perform phase-locked quantized seeking.
-- **Calibration**: Use **÷2**, **×2**, **Tap**, and **- / +** (`±15 ms`) per deck to override detected BPM or downbeat phase on drumless or irregular tracks.
+- **Calibration & Bar-1 Verification**: Each deck displays live 4-beat phase LEDs (`1 2 3 4`) and a clickable grid status badge (`VERIFIED` / `GRID OK` / `CHECK BAR 1` / `CHECK BPM`). When Bar-1 confidence is low on a newly imported track, the inline **Grid Check** strip opens automatically with **◀ 1b / 1b ▶** (`[` / `]`), **Set 1** (`\`), **Drop** (jump to active rhythm), **Tick** (Bar-1 / 2-3-4 click metronome), **Re-sync**, and **Lock ✓** (saved in `localStorage` by audio content fingerprint). While Grid Check is open, click any beat line directly on that deck's waveform to set Bar 1. Use **÷2**, **×2**, **Tap**, and **- / +** (`±15 ms`) for tempo or micro-phase overrides, and **Q: Beat / Bar** to toggle beat vs. 4-beat bar quantization.
 - **Baselines & Camera**: Baseline sliders for **Filter**, **Reverb**, and **Species FX** plus the momentary **Freeze** button work with zero camera required. Click **Camera [C]** to enable 60 Hz bare-hand tracking; live hand offsets layer smoothly on top of latched slider baselines and glide back to neutral over ~0.6 s when hands leave the frame.
 
 Hand tracking runs on the device. No camera frame or local audio file leaves the browser.
@@ -44,6 +44,8 @@ Handedness is tracked explicitly by **Left** vs **Right** hand across crossings;
 | Space | Play or pause Primary deck |
 | Enter / Tab | Advance mix stage (`Solo → Layer In → Bass Swap → Clear Old`) |
 | ← / → | Jump focused deck backward / forward 1 bar (`±4` beats, phase-locked) |
+| [ / ] | Shift Bar 1 left / right by 1 beat on focused deck |
+| \ | Anchor Bar 1 to the beat nearest the playhead on focused deck |
 | 1 – 6 | Switch global **Species** visual & Master FX (`Aurelia`, `Corona`, `Specimen`, `Alarm`, `Chrysaora`, `Phyllorhiza`) |
 | Q / W / E / R / T / Y / U / O | Switch visual **Reading** (`Film`, `Rays`, `Rings`, `Spiral`, `Matrix`, `Trace`, `Metal`, `Polar`) |
 | F | Hold for momentary **Freeze / Wash** (quantized release) |

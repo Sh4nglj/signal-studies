@@ -115,7 +115,7 @@
     const onDeckChange = typeof o.onDeckChange === 'function' ? o.onDeckChange : null;
     const onMixChange = typeof o.onMixChange === 'function' ? o.onMixChange : null;
     const onBassSwap = typeof o.onBassSwap === 'function' ? o.onBassSwap : null;
-    const defaultQuantize = o.quantize === 'bar' ? 'bar' : 'beat';
+    let defaultQuantize = o.quantize === 'bar' ? 'bar' : 'beat';
     const defaultClearBars = o.clearOldBars !== undefined ? clamp(o.clearOldBars, 2, 4) : DEFAULT_CLEAR_BARS;
 
     // Master safety chain: Deck A + Deck B -> masterIn -> SpeciesFX -> DC Block -> Limiter -> Soft Clipper -> Analyser -> Master Gain -> Destination
@@ -218,6 +218,16 @@
         beatPhase: 0,
         beatgrid: null,
         peaks: null,
+        confidence: 0,
+        downbeatConfidence: 0,
+        barScores: [0.25, 0.25, 0.25, 0.25],
+        tempoDrift: false,
+        driftMs: 0,
+        firstActiveBarSec: 0,
+        fingerprint: '',
+        gridVerified: false,
+        metronome: false,
+        lastMetronomeBeatIndex: null,
         duration: 0,
         playing: false,
         loop: defaultLoop,
@@ -691,6 +701,11 @@
       deck.targetPlaybackRate = 1;
       deck.rateSegment = { t0: now, t1: now, r0: 1, r1: 1 };
       deck.returningToNative = false;
+      if (deck.metronome) {
+        deck.metronome = false;
+        deck.lastMetronomeBeatIndex = null;
+        syncMetronomeTimer();
+      }
     }
 
     function attachOnEnded(deck, src) {
@@ -981,8 +996,19 @@
         fadingOutDeck,
         nextAction: next.action,
         nextActionLabel: next.label,
+        quantizeMode: defaultQuantize,
         master: getMasterState(atTime),
       };
+    }
+
+    function setQuantizeMode(mode) {
+      defaultQuantize = mode === 'bar' ? 'bar' : 'beat';
+      notifyMix();
+      return defaultQuantize;
+    }
+
+    function getQuantizeMode() {
+      return defaultQuantize;
     }
 
     function setFocusedDeck(deckId) {
@@ -990,6 +1016,21 @@
       focusedDeckId = deck.id;
       notifyAll();
       return focusedDeckId;
+    }
+
+    function computeGridStatus(deck) {
+      if (!deck || !deck.buffer || !deck.bpm) return 'none';
+      if (BG && typeof BG.classifyGridStatus === 'function') {
+        return BG.classifyGridStatus({
+          bpm: deck.bpm,
+          confidence: deck.confidence,
+          downbeatConfidence: deck.downbeatConfidence,
+          tempoDrift: deck.tempoDrift,
+          gridVerified: deck.gridVerified,
+        });
+      }
+      if (deck.gridVerified) return 'verified';
+      return 'ok';
     }
 
     function snapshotDeck(deck, atTime) {
@@ -1019,6 +1060,16 @@
         beatPhase: deck.beatPhase,
         beatgrid: deck.beatgrid,
         peaks: deck.peaks,
+        confidence: deck.confidence,
+        downbeatConfidence: deck.downbeatConfidence,
+        barScores: deck.barScores ? deck.barScores.slice() : [0.25, 0.25, 0.25, 0.25],
+        tempoDrift: deck.tempoDrift,
+        driftMs: deck.driftMs,
+        firstActiveBarSec: deck.firstActiveBarSec,
+        fingerprint: deck.fingerprint,
+        gridVerified: deck.gridVerified,
+        gridStatus: computeGridStatus(deck),
+        metronome: deck.metronome,
         duration: deck.duration,
         loaded: !!deck.buffer,
         loading: deck.loading,
@@ -1045,6 +1096,13 @@
         ? grid.beatPhase
         : (deck.bpm ? ((deck.downbeat % (60 / deck.bpm)) + (60 / deck.bpm)) % (60 / deck.bpm) : 0);
       deck.peaks = grid.peaks || deck.peaks;
+      if (Number.isFinite(grid.confidence)) deck.confidence = grid.confidence;
+      if (Number.isFinite(grid.downbeatConfidence)) deck.downbeatConfidence = grid.downbeatConfidence;
+      if (Array.isArray(grid.barScores) && grid.barScores.length === 4) deck.barScores = grid.barScores.slice();
+      if (typeof grid.tempoDrift === 'boolean') deck.tempoDrift = grid.tempoDrift;
+      if (Number.isFinite(grid.driftMs)) deck.driftMs = grid.driftMs;
+      if (Number.isFinite(grid.firstActiveBarSec)) deck.firstActiveBarSec = grid.firstActiveBarSec;
+      if (typeof grid.fingerprint === 'string' && grid.fingerprint) deck.fingerprint = grid.fingerprint;
     }
 
     function loadBuffer(deckId, buffer, meta) {
@@ -1079,6 +1137,21 @@
       deck.beatPhase = deck.bpm ? ((deck.downbeat % (60 / deck.bpm)) + (60 / deck.bpm)) % (60 / deck.bpm) : 0;
       deck.beatgrid = null;
       deck.peaks = null;
+      deck.confidence = m.confidence !== undefined ? m.confidence : (m.bpm ? 1 : 0);
+      deck.downbeatConfidence = m.downbeatConfidence !== undefined ? m.downbeatConfidence : (m.bpm ? 1 : 0);
+      deck.barScores = [0.25, 0.25, 0.25, 0.25];
+      deck.tempoDrift = false;
+      deck.driftMs = 0;
+      deck.firstActiveBarSec = deck.downbeat;
+      deck.fingerprint = typeof m.fingerprint === 'string'
+        ? m.fingerprint
+        : (buffer && BG && typeof BG.computeAudioFingerprint === 'function' ? BG.computeAudioFingerprint(buffer) : '');
+      deck.gridVerified = !!m.gridVerified;
+      if (deck.metronome) {
+        deck.metronome = false;
+        deck.lastMetronomeBeatIndex = null;
+        syncMetronomeTimer();
+      }
       deck.duration = buffer ? buffer.duration : 0;
       deck.offset = 0;
       deck.startedAt = 0;
@@ -1437,15 +1510,31 @@
       return deck.playing ? !pause(deck.id) : play(deck.id);
     }
 
-    function setDeckBpm(deckId, newBpm) {
+    function setDeckBpm(deckId, newBpm, bpmOpts) {
       const deck = getDeck(deckId);
       if (!Number.isFinite(newBpm) || newBpm <= 0) return null;
-      const clamped = Math.round(clamp(newBpm, MIN_CALIBRATION_BPM, MAX_CALIBRATION_BPM) * 100) / 100;
+      const bo = bpmOpts || {};
+      const clamped = Math.round(clamp(newBpm, MIN_CALIBRATION_BPM, MAX_CALIBRATION_BPM) * 1000) / 1000;
+      const prevBpm = deck.bpm;
       const beatDuration = 60 / clamped;
       const barDuration = beatDuration * 4;
+
+      // Anchor grid around current playhead when seeking/playing past t = 0 so the beat under the playhead stays pinned
+      const now = ctx.currentTime;
+      const curPos = computePosition(deck, now);
+      let nextDownbeat = ((deck.downbeat % barDuration) + barDuration) % barDuration;
+      if (!bo.anchorZero && prevBpm && prevBpm > 0 && curPos > 0.05) {
+        const prevBeatDur = 60 / prevBpm;
+        const nearestOldIdx = Math.round((curPos - deck.downbeat) / prevBeatDur);
+        const anchorSec = deck.downbeat + nearestOldIdx * prevBeatDur;
+        const beatInBar = ((nearestOldIdx % 4) + 4) % 4;
+        nextDownbeat = (((anchorSec - beatInBar * beatDuration) % barDuration) + barDuration) % barDuration;
+      }
+
       deck.bpm = clamped;
-      deck.downbeat = ((deck.downbeat % barDuration) + barDuration) % barDuration;
+      deck.downbeat = nextDownbeat;
       deck.beatPhase = ((deck.downbeat % beatDuration) + beatDuration) % beatDuration;
+      deck.lastMetronomeBeatIndex = null;
       if (deck.beatgrid) {
         deck.beatgrid = Object.assign({}, deck.beatgrid, {
           bpm: clamped,
@@ -1454,7 +1543,7 @@
           beatPhase: deck.beatPhase,
         });
       }
-      reconcileSyncAfterBpmUpdate(deck, ctx.currentTime);
+      reconcileSyncAfterBpmUpdate(deck, now);
       notify(deck);
       return deck.bpm;
     }
@@ -1505,6 +1594,7 @@
       const barDuration = beatDuration * 4;
       deck.downbeat = (((deck.downbeat + deltaSec) % barDuration) + barDuration) % barDuration;
       deck.beatPhase = ((deck.downbeat % beatDuration) + beatDuration) % beatDuration;
+      deck.lastMetronomeBeatIndex = null;
       if (deck.beatgrid) {
         deck.beatgrid = Object.assign({}, deck.beatgrid, {
           downbeat: deck.downbeat,
@@ -1513,6 +1603,256 @@
       }
       notify(deck);
       return { downbeat: deck.downbeat, beatPhase: deck.beatPhase };
+    }
+
+    function syncBeatgridMeta(deck) {
+      if (!deck.beatgrid) return;
+      const beatDuration = deck.bpm ? 60 / deck.bpm : 0.5;
+      deck.beatgrid = Object.assign({}, deck.beatgrid, {
+        bpm: deck.bpm,
+        beatDuration,
+        downbeat: deck.downbeat,
+        beatPhase: deck.beatPhase,
+        gridVerified: deck.gridVerified,
+        gridStatus: computeGridStatus(deck),
+      });
+    }
+
+    function shiftBar(deckId, deltaBeats, shiftOpts) {
+      const deck = getDeck(deckId);
+      if (!deck.bpm || !Number.isFinite(deltaBeats)) {
+        return { ok: false, deckId: deck.id, downbeat: deck.downbeat, beatPhase: deck.beatPhase };
+      }
+      const step = Math.trunc(deltaBeats);
+      if (step === 0) {
+        return { ok: true, deckId: deck.id, downbeat: deck.downbeat, beatPhase: deck.beatPhase, resynced: false };
+      }
+      const next = BG && typeof BG.shiftDownbeatBeats === 'function'
+        ? BG.shiftDownbeatBeats({ bpm: deck.bpm, downbeat: deck.downbeat, beatPhase: deck.beatPhase }, step)
+        : (() => {
+            const beatDur = 60 / deck.bpm;
+            const barDur = beatDur * 4;
+            const db = (((deck.downbeat + step * beatDur) % barDur) + barDur) % barDur;
+            return { downbeat: db, beatPhase: ((db % beatDur) + beatDur) % beatDur };
+          })();
+      deck.downbeat = next.downbeat;
+      deck.beatPhase = next.beatPhase;
+      deck.lastMetronomeBeatIndex = null;
+      syncBeatgridMeta(deck);
+      let resynced = false;
+      if (shiftOpts && shiftOpts.resync && isDualPlaying() && deck.id !== masterDeckId) {
+        const r = resyncPhaseToMaster(deck.id);
+        resynced = !!(r && r.ok);
+      }
+      notify(deck);
+      return { ok: true, deckId: deck.id, deltaBeats: step, downbeat: deck.downbeat, beatPhase: deck.beatPhase, resynced };
+    }
+
+    function setDownbeatAt(deckId, trackPosSec, downbeatOpts) {
+      const deck = getDeck(deckId);
+      if (!deck.bpm || deck.duration <= 0) {
+        return { ok: false, deckId: deck.id, downbeat: deck.downbeat, beatPhase: deck.beatPhase };
+      }
+      const now = ctx.currentTime;
+      const pos = Number.isFinite(trackPosSec) ? trackPosSec : computePosition(deck, now);
+      const next = BG && typeof BG.setDownbeatAt === 'function'
+        ? BG.setDownbeatAt({ bpm: deck.bpm, downbeat: deck.downbeat, beatPhase: deck.beatPhase }, pos)
+        : (() => {
+            const beatDur = 60 / deck.bpm;
+            const barDur = beatDur * 4;
+            const k = Math.round((pos - deck.beatPhase) / beatDur);
+            const snapped = deck.beatPhase + k * beatDur;
+            const db = ((snapped % barDur) + barDur) % barDur;
+            return { downbeat: db, beatPhase: ((db % beatDur) + beatDur) % beatDur, snappedSec: snapped };
+          })();
+      deck.downbeat = next.downbeat;
+      deck.beatPhase = next.beatPhase;
+      deck.lastMetronomeBeatIndex = null;
+      syncBeatgridMeta(deck);
+      let resynced = false;
+      if (downbeatOpts && downbeatOpts.resync && isDualPlaying() && deck.id !== masterDeckId) {
+        const r = resyncPhaseToMaster(deck.id);
+        resynced = !!(r && r.ok);
+      }
+      notify(deck);
+      return {
+        ok: true,
+        deckId: deck.id,
+        downbeat: deck.downbeat,
+        beatPhase: deck.beatPhase,
+        snappedSec: next.snappedSec,
+        resynced,
+      };
+    }
+
+    function resyncPhaseToMaster(deckId) {
+      const deck = getDeck(deckId);
+      if (!deck.buffer || !deck.bpm || !deck.playing) {
+        return { ok: false, deckId: deck.id, reason: 'deck_not_playing' };
+      }
+      const master = masterDeckId ? decks[masterDeckId] : otherDeck(deck);
+      if (!master || master.id === deck.id || !master.playing || !master.bpm) {
+        return { ok: false, deckId: deck.id, reason: 'no_playing_master' };
+      }
+      const now = ctx.currentTime;
+      const evalAt = deck.pendingStartAt && deck.pendingStartAt > now ? deck.pendingStartAt : now;
+      const mInfo = getBeatInfo(master.id, evalAt);
+      if (!mInfo) return { ok: false, deckId: deck.id, reason: 'no_master_beat_info' };
+
+      const targetBarFrac = ((mInfo.beatInBar + mInfo.beatPhase) % 4 + 4) % 4;
+      const beatDur = 60 / deck.bpm;
+      const barDur = beatDur * 4;
+      const curPos = computePosition(deck, evalAt);
+      const anchor = deck.downbeat + targetBarFrac * beatDur;
+      const k = Math.round((curPos - anchor) / barDur);
+      const newPos = normalizePhasePreservingPos(deck, anchor + k * barDur, beatDur);
+
+      crossfadeRestartDeck(deck, newPos, now);
+      deck.lastMetronomeBeatIndex = null;
+      notify(deck);
+      return { ok: true, deckId: deck.id, from: curPos, position: newPos, beatInBar: mInfo.beatInBar };
+    }
+
+    function setGridVerified(deckId, verified) {
+      const deck = getDeck(deckId);
+      deck.gridVerified = !!verified;
+      if (deck.gridVerified && deck.metronome) {
+        deck.metronome = false;
+        deck.lastMetronomeBeatIndex = null;
+        syncMetronomeTimer();
+      }
+      syncBeatgridMeta(deck);
+      notify(deck);
+      return {
+        fingerprint: deck.fingerprint,
+        bpm: deck.bpm,
+        downbeat: deck.downbeat,
+        beatPhase: deck.beatPhase,
+        verified: deck.gridVerified,
+        gridStatus: computeGridStatus(deck),
+      };
+    }
+
+    function applyGridCalibration(deckId, record) {
+      const deck = getDeck(deckId);
+      if (!record || typeof record !== 'object') return false;
+      if (Number.isFinite(record.bpm) && record.bpm > 0) {
+        setDeckBpm(deck.id, record.bpm, { anchorZero: true });
+      }
+      const beatDur = deck.bpm ? 60 / deck.bpm : 0.5;
+      const barDur = beatDur * 4;
+      if (Number.isFinite(record.downbeat)) {
+        deck.downbeat = ((record.downbeat % barDur) + barDur) % barDur;
+        deck.beatPhase = ((deck.downbeat % beatDur) + beatDur) % beatDur;
+      } else if (Number.isFinite(record.beatPhase)) {
+        deck.beatPhase = ((record.beatPhase % beatDur) + beatDur) % beatDur;
+        deck.downbeat = deck.beatPhase;
+      }
+      if (typeof record.verified === 'boolean') {
+        deck.gridVerified = record.verified;
+      }
+      deck.lastMetronomeBeatIndex = null;
+      syncBeatgridMeta(deck);
+      notify(deck);
+      return true;
+    }
+
+    // ---- Lightweight Local Click Metronome for Bar-1 Audition ----
+    let metronomeTimer = null;
+
+    function triggerMetronomeClick(when, isBar1) {
+      if (typeof ctx.createOscillator !== 'function' || typeof ctx.createGain !== 'function') return;
+      try {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'triangle';
+        const freq = isBar1 ? 1480 : 880;
+        if (osc.frequency && typeof osc.frequency.setValueAtTime === 'function') {
+          osc.frequency.setValueAtTime(freq, when);
+        } else if (osc.frequency) {
+          osc.frequency.value = freq;
+        }
+        const peak = isBar1 ? 0.24 : 0.11;
+        if (g.gain && typeof g.gain.setValueAtTime === 'function') {
+          g.gain.setValueAtTime(0.0001, when);
+          if (typeof g.gain.linearRampToValueAtTime === 'function') {
+            g.gain.linearRampToValueAtTime(peak, when + 0.002);
+            g.gain.linearRampToValueAtTime(0.0001, when + 0.036);
+          } else {
+            g.gain.setValueAtTime(peak, when + 0.002);
+          }
+        } else if (g.gain) {
+          g.gain.value = peak;
+        }
+        osc.connect(g);
+        g.connect(masterGain);
+        osc.start(when);
+        osc.stop(when + 0.042);
+      } catch (_) {}
+    }
+
+    function pumpMetronome(lookaheadSec) {
+      const la = Number.isFinite(lookaheadSec) && lookaheadSec > 0 ? lookaheadSec : 0.11;
+      const now = ctx.currentTime;
+      let fired = 0;
+      for (const id of ['A', 'B']) {
+        const deck = decks[id];
+        if (!deck.metronome || !deck.playing || !deck.bpm) continue;
+        const info = getBeatInfo(id, now);
+        if (!info || info.nextBeatCtxTime === null) continue;
+        const rate = Math.max(1e-4, info.playbackRate || 1);
+        const effBeatDur = info.beatDuration / rate;
+        let idx = info.beatIndex + 1;
+        let when = info.nextBeatCtxTime;
+        // Also catch a beat starting right at `now` when beatPhase is near 0
+        if (info.beatPhase < 0.025 && deck.lastMetronomeBeatIndex !== info.beatIndex) {
+          idx = info.beatIndex;
+          when = now;
+        }
+        while (when <= now + la) {
+          if (deck.lastMetronomeBeatIndex !== idx) {
+            const isBar1 = (((idx % 4) + 4) % 4) === 0;
+            triggerMetronomeClick(Math.max(now, when), isBar1);
+            deck.lastMetronomeBeatIndex = idx;
+            fired++;
+          }
+          idx++;
+          when += effBeatDur;
+        }
+      }
+      return fired;
+    }
+
+    function syncMetronomeTimer() {
+      const anyOn = decks.A.metronome || decks.B.metronome;
+      if (anyOn && !metronomeTimer) {
+        metronomeTimer = setInterval(() => {
+          if (!decks.A.metronome && !decks.B.metronome) {
+            syncMetronomeTimer();
+            return;
+          }
+          pumpMetronome(0.11);
+        }, 35);
+        if (metronomeTimer && typeof metronomeTimer.unref === 'function') {
+          metronomeTimer.unref();
+        }
+      } else if (!anyOn && metronomeTimer) {
+        clearInterval(metronomeTimer);
+        metronomeTimer = null;
+      }
+    }
+
+    function setMetronome(deckId, enabled) {
+      const deck = getDeck(deckId);
+      const next = !!enabled;
+      deck.metronome = next;
+      deck.lastMetronomeBeatIndex = null;
+      syncMetronomeTimer();
+      if (next && deck.playing) {
+        pumpMetronome(0.11);
+      }
+      notify(deck);
+      return deck.metronome;
     }
 
     function getPosition(deckId, atTime) {
@@ -1629,6 +1969,15 @@
       tapTempo,
       nudgeBeatPhase,
       setDeckBpm,
+      shiftBar,
+      setDownbeatAt,
+      resyncPhaseToMaster,
+      setGridVerified,
+      applyGridCalibration,
+      setQuantizeMode,
+      getQuantizeMode,
+      setMetronome,
+      pumpMetronome,
       getPosition,
       getPlaybackRate,
       getEffectiveBpm,
